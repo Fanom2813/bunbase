@@ -23,6 +23,8 @@ export interface EngineTextResult {
 export interface RunOptions {
   /** the SQL is arbitrary (SQL editor, cron): wipe any session state it leaves behind */
   reset?: boolean
+  /** a regular check that nobody waits for: pooled engines keep it off the pool, whose connections would all open for it */
+  background?: boolean
   /** SQL to run right after `begin`, in the same trip (pooled engines) */
   begin?: string
 }

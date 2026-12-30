@@ -160,7 +160,8 @@ export class NetService {
         const { rows } = await this.db.query<RequestRow>(
           `select id, method, url, headers, body, timeout_milliseconds from net.http_request_queue
            where id <> all($1::bigint[]) order by id limit ${free}`,
-          [[...this.sending.keys()]]
+          [[...this.sending.keys()]],
+          { background: true }
         )
         for (const row of rows) this.sending.set(row.id, this.send(row, rows.length === free))
       } while (this.lookAgain)

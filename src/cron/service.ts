@@ -106,7 +106,11 @@ export class CronService {
   private async activeJobs(): Promise<JobRow[]> {
     if (this.jobs && Date.now() - this.jobs.readAt < SAFETY_POLL_MS) return this.jobs.rows
     const { changes } = this
-    const { rows } = await this.db.query<JobRow>(`select jobid, schedule, command, jobname, active from cron.job where active`)
+    const { rows } = await this.db.query<JobRow>(
+      `select jobid, schedule, command, jobname, active from cron.job where active`,
+      undefined,
+      { background: true }
+    )
     // not kept if they changed while we were reading
     if (this.told && changes === this.changes) this.jobs = { rows, readAt: Date.now() }
     return rows

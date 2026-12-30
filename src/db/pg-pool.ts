@@ -31,7 +31,7 @@ export interface PgTarget {
 
 export interface PgPoolOptions {
   target: PgTarget
-  /** connections to open, besides the one that listens for notifications; Bun opens them all on first use */
+  /** connections to open, besides one that listens for notifications and one for background checks; Bun opens them all on first use */
   max?: number
   /** teardown after the connections are closed */
   onClose?: () => Promise<void> | void
@@ -45,8 +45,10 @@ export function defaultPoolSize(cores = availableParallelism(), memory = totalme
   const size = Math.min(6, Math.max(2, cores))
   return memory < 2 * 1024 ** 3 ? Math.min(size, 3) : size
 }
-/** Seconds before an unused connection is closed, so an idle server stays small. */
-const IDLE_SECONDS = 20
+/** Seconds before an unused connection is closed, so an idle server stays small. Opening them again takes about 10 ms. */
+const IDLE_SECONDS = 5
+/** The same for the connection of background checks, which come together and then not for half a minute. */
+const BACKGROUND_IDLE_SECONDS = 1
 /** Seconds that close() lets running queries finish. */
 const CLOSE_SECONDS = 5
 
@@ -57,7 +59,7 @@ export function poolSize(fallback = defaultPoolSize()): number {
 }
 
 /** A bare `Bun.SQL` client for `target`. Connects on first use. */
-export function openSql(target: PgTarget, max: number, connection: Record<string, string> = {}): SQL {
+export function openSql(target: PgTarget, max: number, connection: Record<string, string> = {}, idleTimeout = IDLE_SECONDS): SQL {
   const { sslmode, path, host, port, ...login } = target
   return new SQL({
     adapter: 'postgres',
@@ -66,7 +68,7 @@ export function openSql(target: PgTarget, max: number, connection: Record<string
     // always explicit: Bun would otherwise take the mode from DATABASE_URL or PGSSLMODE
     tls: sslmode ?? 'disable',
     max,
-    idleTimeout: IDLE_SECONDS,
+    idleTimeout,
     // Named statements outlive schema changes, and make Bun JSON-encode text that is already JSON.
     prepare: false,
     connection,
@@ -79,6 +81,7 @@ export function createPgPool(opts: PgPoolOptions): DbEngine {
   let sql = openSql(opts.target, max, defaults)
   // Its own client, so replacing the pool never drops a subscription.
   let listener: SQL | null = null
+  let background: SQL | null = null
 
   /** Hand a connection back, wiped if it may carry someone's session state. */
   const giveBack = async (conn: ReservedSQL, wipe: boolean): Promise<void> => {
@@ -106,7 +109,9 @@ export function createPgPool(opts: PgPoolOptions): DbEngine {
   return {
     pooled: true,
     query<T>(text: string, params?: unknown[], o?: RunOptions): Promise<EngineResults<T>> {
-      return o?.reset ? wiped((c) => runQuery<T>(c, text, params)) : runQuery<T>(sql, text, params)
+      if (o?.reset) return wiped((c) => runQuery<T>(c, text, params))
+      if (o?.background) background ??= openSql(opts.target, 1, {}, BACKGROUND_IDLE_SECONDS)
+      return runQuery<T>(o?.background ? background! : sql, text, params)
     },
     async queryRaw(text: string, params: unknown[]): Promise<(Uint8Array | null)[]> {
       try {
@@ -187,7 +192,11 @@ export function createPgPool(opts: PgPoolOptions): DbEngine {
       await old.close({ timeout: CLOSE_SECONDS })
     },
     async close(): Promise<void> {
-      await Promise.all([sql.close({ timeout: CLOSE_SECONDS }), listener?.close({ timeout: 0 })]).catch(() => {})
+      await Promise.all([
+        sql.close({ timeout: CLOSE_SECONDS }),
+        background?.close({ timeout: CLOSE_SECONDS }),
+        listener?.close({ timeout: 0 }),
+      ]).catch(() => {})
       await opts.onClose?.()
     },
   }

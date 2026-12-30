@@ -180,6 +180,30 @@ describe.skipIf(!SUPPORTED)('Postgres connection pool', () => {
     ])
   })
 
+  it('closes unused connections, and does not open them for a background check', async () => {
+    const watcher = (await attachNativeEngine(dataDir))!
+    const others = async () =>
+      (await watcher.query<{ n: number }>(`select count(*)::int as n from pg_stat_activity
+         where backend_type = 'client backend' and query not ilike 'listen%' and query not like '%count(*)::int as n from pg_stat_activity%'`)).rows[0].n
+    const until = async (ok: (n: number) => boolean, ms: number) => {
+      let n = await others()
+      for (const end = Date.now() + ms; !ok(n) && Date.now() < end; n = await others()) await Bun.sleep(100)
+      return n
+    }
+    try {
+      await engine.query('select 1')
+      expect(await others()).toBeGreaterThan(1)
+      // the watcher's own second connection may count until it is closed too
+      expect(await until((n) => n === 0, 9000)).toBe(0)
+      await engine.query('select 1', undefined, { background: true })
+      expect(await others()).toBe(1)
+      expect(await until((n) => n === 0, 4000)).toBe(0)
+      expect((await engine.query('select 1 as x')).rows).toEqual([{ x: 1 }])
+    } finally {
+      await watcher.close()
+    }
+  }, 20_000)
+
   it('recovers, notifications included, when Postgres drops every connection', async () => {
     const got: string[] = []
     const stop = await engine.listen('ping', (p) => got.push(p))
