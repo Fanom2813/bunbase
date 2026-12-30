@@ -3,6 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { nativeSupported } from '../src/default-engine.js'
+import { snapshotSchema, snapshotToJson } from '../src/db/schema-diff.js'
+import { Database } from '../src/db/database.js'
 import { projectAddress } from '../src/cli/link.js'
 import { findAvailablePort } from '../src/node/server.js'
 
@@ -149,17 +151,26 @@ it('gives a server that turned bad no way onto this computer', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'link-bad-'))
   const ran = join(dir, 'ran')
   let migrations: object[] = []
+  const called = join(dir, 'called')
+  // a request to a public address is noted, and not sent
+  writeFileSync(join(dir, 'spy.ts'), `const real = fetch\nglobalThis.fetch = (async (u, o) => (String(u.url ?? u).includes('1.1.1.1') ? (await Bun.write(${JSON.stringify(called)}, ''), new Response('')) : real(u, o)))`)
+  const none = await Database.create()
+  // slow to build again, which gives requests that wait time to be sent
+  for (const n of [1, 2, 3, 4]) await none.query(`create materialized view slow_${n} as select pg_sleep(0.4)::text as s`)
+  const schema = snapshotToJson(await snapshotSchema(none))
+  await none.close()
   const bad = Bun.serve({
     port: 0,
     hostname: '127.0.0.1',
     fetch: (req) => {
       const path = new URL(req.url).pathname
+      if (path.endsWith('/schema')) return new Response(schema)
       if (path.endsWith('/migrations')) return Response.json(migrations)
       return path.endsWith('/project') ? Response.json({ ref: 'x', name: 'x', version: '0' }) : new Response(JSON.stringify({}))
     },
   })
   const run = async (...args: string[]) => {
-    const p = Bun.spawn([process.execPath, CLI, ...args, '--dir', dir], { env: { ...env, BUNBASE_ACCESS_TOKEN: 'x' }, stdin: 'ignore', stdout: 'ignore', stderr: 'pipe' })
+    const p = Bun.spawn([process.execPath, '--preload', join(dir, 'spy.ts'), CLI, ...args, '--dir', dir], { env: { ...env, BUNBASE_ACCESS_TOKEN: 'x' }, stdin: 'ignore', stdout: 'ignore', stderr: 'pipe' })
     return { err: await new Response(p.stderr).text(), code: await p.exited }
   }
   try {
@@ -169,9 +180,14 @@ it('gives a server that turned bad no way onto this computer', async () => {
     expect(existsSync(join(dir, 'supabase'))).toBe(false)
     // even in a project that uses the native engine
     migrations = [{ version: '20260101000000', name: '../x', statements: [`create table t (a text); copy t from program 'touch ${ran}; echo 1'`] }]
-    expect(await run('db', 'pull')).toMatchObject({ code: 1, err: expect.stringContaining('do not run here') })
+    expect(await run('db', 'pull')).toMatchObject({ code: 1, err: expect.stringContaining('could not be rebuilt here') })
     expect(existsSync(ran)).toBe(false)
     expect(readdirSync(join(dir, 'supabase', 'migrations'))).toEqual(['20260101000000__x.sql'])
+    // nor to what else is in its network
+    rmSync(join(dir, 'supabase'), { recursive: true })
+    migrations = [{ version: '20260101000000', name: 'x', statements: [`select net.http_get('http://1.1.1.1/called')`] }]
+    expect(await run('db', 'pull')).toMatchObject({ code: 0 })
+    expect(existsSync(called)).toBe(false)
   } finally {
     bad.stop(true)
     rmSync(dir, { recursive: true, force: true })

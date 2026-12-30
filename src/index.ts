@@ -67,7 +67,7 @@ export { snapshotSchema, diffSchemas, type SchemaSnapshot } from './db/schema-di
 export { inspectDb, type TableInfo } from './db/inspect.js'
 
 /** Supabase's own (docker/volumes/db/privileges.sql): what migrations create from now on is not in the API until they grant it. */
-const HIDE_NEW_TABLES_SQL = `
+export const HIDE_NEW_TABLES_SQL = `
   alter default privileges in schema public revoke select, insert, update, delete on tables from anon, authenticated, service_role;
   alter default privileges in schema public revoke usage, select, update on sequences from anon, authenticated, service_role;
   alter default privileges in schema public revoke execute on functions from anon, authenticated, service_role;`

@@ -7,7 +7,8 @@ import { basename, dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { Writable } from 'node:stream'
 import { snapshotFromJson } from '../db/schema-diff.js'
-import { createBackend } from '../index.js'
+import { Database } from '../db/database.js'
+import { HIDE_NEW_TABLES_SQL } from '../index.js'
 import { managerHome, type Settings } from '../manager/projects.js'
 import { ConfigError } from '../node/config-toml.js'
 import { ddlFor, shadowNativeDataDir } from '../node/db-diff.js'
@@ -225,19 +226,18 @@ async function remoteChanges(opts: CliOptions, link: Link, applied: MigrationFil
   const native = opts.engineTyped && opts.engine === 'native'
   if (!native && !hasEnginePackages('wasm')) await installEnginePackages('wasm', say)
   const live = snapshotFromJson(await (await ask(link, '/schema')).text())
-  const shadow = await createBackend({
-    engine: native ? await createNativeEngine({ dataDir: shadowNativeDataDir(), log: say }) : undefined,
-    autoExposeNewTables: loadProjectConfig(opts.dir).api.autoExposeNewTables,
-    migrations: applied,
-    log: () => {},
-  }).catch((e: Error) => {
-    const other = native ? '' : `\n    If it needs something that only the native engine has, and you trust that server with this computer: add --engine native`
-    throw new ConfigError(`The migrations of ${link.name} do not run here: ${e.message}${other}`)
-  })
+  // only a database: the services of a whole Bunbase would send the web requests and run the jobs that the SQL asks for
+  const shadow = await Database.create(native ? await createNativeEngine({ dataDir: shadowNativeDataDir(), log: say }) : undefined, { vaultKey: 'shadow' })
   try {
-    return await ddlFor(shadow.db, live, 'public')
+    if (loadProjectConfig(opts.dir).api.autoExposeNewTables === false) await shadow.engine.exec(HIDE_NEW_TABLES_SQL)
+    await shadow.runMigrations(applied)
+    return await ddlFor(shadow, live, 'public')
+  } catch (e) {
+    const at = shadow.migrationFailure ? ` at ${shadow.migrationFailure.name}` : ''
+    const other = native ? '' : `\n    If it needs something that only the native engine has, and you trust that server with this computer: add --engine native`
+    throw new ConfigError(`The schema of ${link.name} could not be rebuilt here to compare it${at}: ${(e as Error).message}${other}`)
   } finally {
-    await shadow.close()
+    await shadow.close().catch(() => {}) // SQL that broke it was reported above
   }
 }
 
