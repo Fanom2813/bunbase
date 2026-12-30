@@ -158,7 +158,7 @@ add() { grep -Fqx -- "$1" "$work/seen" || { printf '%s\\n' "$1" >> "$work/seen";
 named() { { cat "$2"; echo; sed -E 's/(^|[[:space:];{}])#.*/\\1/' "$2"; } | tr -s '[:space:];{}' '\\n' | awk -v name="$1" -v q="'" '
   before && !/^#/ { a = substr($0, 1, 1); if (a == q || a == "\\"") { n = length($0); $0 = n > 1 && substr($0, n) == a ? substr($0, 2, n - 2) : "!" }; print /^[A-Za-z0-9_.\\/*?@:+,~-]+$/ ? $0 : "!" }
   { gsub("[\\"" q "]", ""); before = $0 == name }
-  /^(perl_|lua_|mruby_|passenger_)|_by_lua/ { print "!" }'; }
+  /^(perl_|lua_|js_|mruby_|passenger_|modsecurity_)|_by_lua/ { print "!" }'; }
 unclear() { echo "$1 loads code or files in a way that cannot be checked, so nginx cannot be run as root for Bunbase" >&2; exit 3; }
 while [ -s "$work/todo" ]; do
   : > "$work/next"
@@ -180,7 +180,9 @@ while [ -s "$work/todo" ]; do
       done < "$work/names"
       named load_module "$path" > "$work/names"
       while read -r name; do
-        case "$name" in !|*lua*|*perl*|*mruby*|*passenger*) unclear "$path" ;; /*) ;; *) name="$PREFIX/$name" ;; esac
+        # only modules that are known to run no other code
+        printf '%s\\n' "\${name##*/}" | grep -Eqx 'ngx_((mail|stream)|(http|stream)_(geoip2?|image_filter|xslt_filter|brotli_(filter|static)|zstd_(filter|static)|headers_more_filter|cache_purge|echo|fancyindex|auth_pam|dav_ext|subs_filter|upstream_fair|uploadprogress))_module\\.so' || unclear "$path"
+        case "$name" in /*) ;; *) name="$PREFIX/$name" ;; esac
         add "path $name"
       done < "$work/names"
     fi
