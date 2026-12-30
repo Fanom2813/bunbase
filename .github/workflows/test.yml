@@ -1,0 +1,36 @@
+name: Test
+
+# Runs before every release (release.yml), and from the button in the Actions tab. Not on ordinary pushes.
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.engine }} ${{ matrix.part }}/8
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      # (one failure does not stop the others: we want to see them all)
+      fail-fast: false
+      matrix:
+        engine: [wasm, native]
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
+    env:
+      BUNBASE_TEST_ENGINE: ${{ matrix.engine }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+        if: matrix.engine == 'wasm' && matrix.part == 1
+      # (the tests of the command line run the built program, and are skipped without it)
+      - run: bun run build
+      - name: Download PostgreSQL, so that no test has to wait for it
+        run: cd "$(mktemp -d)" && bun "$GITHUB_WORKSPACE/src/cli.ts" engine install native
+      - run: bun test --timeout 30000 --shard=${{ matrix.part }}/8

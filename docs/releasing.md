@@ -6,11 +6,11 @@ An ordinary push publishes nothing. A release is made when a version tag, such a
 
 ## Making a release
 
-1. Run the tests: `bun run test` and `bun run test:native`. GitHub does not run them.
+1. Test what you changed. To run everything on GitHub first, press *Run workflow* under *Actions* → *Test*.
 2. On `main`, with everything committed: `bun run release`. [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version)
    reads the commit messages since the last release, picks the version, writes the changelog, commits and tags. This stays on your computer.
-3. `git push --follow-tags`. GitHub builds the programs for macOS and Linux, checks that the Linux one starts with every engine, and
-   publishes them.
+3. `git push --follow-tags`. GitHub runs all tests on WASM and on PostgreSQL, builds the programs for macOS and Linux, checks that the
+   Linux one starts with every engine, and publishes them. If a test fails, nothing is published.
 
 `bun run release --dry-run` shows what would happen. `bun run release --release-as 1.0.0` (or `minor`, `major`) picks the version yourself, and
 `--prerelease beta` makes a test version.
