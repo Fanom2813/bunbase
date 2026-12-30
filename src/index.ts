@@ -375,6 +375,7 @@ export async function createBackend(config: BackendConfig = {}): Promise<Bunbase
       authSettings,
       authSettingsBaseline,
       functionEnv: fnEnv,
+      persistSecrets: config.persistFunctionSecrets,
       storage,
     }
   )

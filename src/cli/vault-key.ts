@@ -4,9 +4,10 @@
  * (made with the project, readable by its owner only), or, for a project that already has data and no such file, the key
  * derived from the JWT secret as before, so secrets it stored can still be opened.
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
+import { makeOwnFolder } from './own-secret.js'
 
 /** `create`: only the command that starts the project makes a key; the others (migrate, status) use the one there is. */
 export function projectVaultKey(dir: string, dataDir: string | undefined, env: NodeJS.ProcessEnv = process.env, create = true): string | undefined {
@@ -20,7 +21,7 @@ export function projectVaultKey(dir: string, dataDir: string | undefined, env: N
   // a project with data from before has its secrets under the derived key; only a new one gets its own
   if (!create || !dataDir || (existsSync(dataDir) && hasData(dataDir))) return undefined
   const key = randomBytes(32).toString('hex')
-  mkdirSync(join(dir, '.bunbase'), { recursive: true })
+  makeOwnFolder(dir) // with its .gitignore: the key is not for git
   const tmp = `${file}.${process.pid}.tmp`
   try {
     writeFileSync(tmp, key, { mode: 0o600, flag: 'wx' })

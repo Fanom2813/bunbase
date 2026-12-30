@@ -115,6 +115,8 @@ export interface BackendConfig {
   remoteAccess?: (req: Request, url: URL) => Promise<Response>
   /** Extra env/secrets exposed to functions in ctx.env, and in process.env of those with their own process (e.g. from supabase/functions/.env). */
   functionEnv?: Record<string, string>
+  /** Keeps what `bunbase secrets set/unset` (the admin API) changed, so a restart or a save in Studio does not undo it. */
+  persistFunctionSecrets?: (change: { set?: Record<string, string>; remove?: string[] }) => void | Promise<void>
   /** Mail transport for OTP/magic-link/recovery emails. Default: console logger. */
   mailer?: Mailer
   /**

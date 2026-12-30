@@ -87,6 +87,8 @@ export class AdminApi {
       authSettingsBaseline?: AuthSettings
       /** env vars injected into edge functions */
       functionEnv?: Record<string, string>
+      /** keeps a change to those for good */
+      persistSecrets?: (change: { set?: Record<string, string>; remove?: string[] }) => void | Promise<void>
       /** storage usage and the runtime project-wide storage quota */
       storage?: {
         quotaStatus(): Promise<StorageQuotaStatus>
@@ -189,8 +191,8 @@ export class AdminApi {
 
   /**
    * Add or replace edge-function secrets. Mutates the live functionEnv object
-   * a function's next call reads, so changes apply with no restart. This is a runtime store: it is not written back to
-   * supabase/functions/.env, so a restart reloads from that file. Built-in
+   * a function's next call reads, so changes apply with no restart. It is kept (not in
+   * supabase/functions/.env but beside it, as Studio's are), so a restart finds it. Built-in
    * SUPABASE_* vars are read-only and cannot be overwritten here.
    *
    * Body: { secrets: { NAME: value, ... } } - names must be valid env keys.
@@ -214,6 +216,7 @@ export class AdminApi {
       if (typeof secrets[name] !== 'string') return json(400, { error: `value for "${name}" must be a string` })
     }
     for (const name of names) env[name] = secrets[name] as string
+    await this.info?.persistSecrets?.({ set: Object.fromEntries(names.map((n) => [n, secrets[n] as string])) })
     return json(200, { ok: true, secrets: secretDigests(shown(env)) })
   }
 
@@ -226,6 +229,7 @@ export class AdminApi {
     if (BUILTIN_SECRETS.has(name)) return json(400, { error: `"${name}" is a built-in and cannot be deleted` })
     if (!(name in env)) return json(404, { error: `secret "${name}" not found` })
     delete env[name]
+    await this.info?.persistSecrets?.({ remove: [name] })
     return json(200, { ok: true, secrets: secretDigests(shown(env)) })
   }
 

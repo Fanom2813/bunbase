@@ -79,3 +79,31 @@ describe("Studio's Vault page (it only runs SQL)", () => {
     expect(await q(`select 1 from vault.secrets where id = '${id}'`)).toEqual([])
   })
 })
+
+describe('secrets set and unset from the CLI (admin API) are kept like those of Studio', () => {
+  it('reach the store, so a later reload does not bring back what was unset', async () => {
+    const kept: { set?: Record<string, string>; remove?: string[] }[] = []
+    const b = await createBackend({ engine: await testEngine(), log: () => {}, functionEnv: { OLD: 'x' }, persistFunctionSecrets: (c) => void kept.push(c) })
+    try {
+      const call = (method: string, path: string, body?: unknown) =>
+        b.fetch(new Request(`http://localhost:54321/admin/v1/edge-functions/secrets${path}`, { method, headers: { authorization: `Bearer ${b.serviceRoleKey}`, apikey: b.serviceRoleKey, 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) }))
+      expect((await call('PUT', '', { secrets: { NEW_ONE: 'v' } })).status).toBe(200)
+      expect((await call('DELETE', '?name=OLD')).status).toBe(200)
+      expect(kept).toEqual([{ set: { NEW_ONE: 'v' } }, { remove: ['OLD'] }])
+    } finally {
+      await b.close()
+    }
+  })
+})
+
+describe('the folder of the saved secrets', () => {
+  it('is kept out of git before the file is written', () => {
+    const d = mkdtempSync(join(tmpdir(), 'ss-'))
+    try {
+      saveStoredSecrets(d, { set: { A: 'b' } })
+      expect(Bun.file(join(d, '.bunbase', '.gitignore')).size).toBeGreaterThan(0)
+    } finally {
+      rmSync(d, { recursive: true, force: true })
+    }
+  })
+})

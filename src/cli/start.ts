@@ -440,6 +440,7 @@ export async function runProject(opts: CliOptions): Promise<void> {
       mcp: (req, url) => api().handle(req, new URL(`/api/mcp${url.search}`, url), apiExternalUrl),
     }),
     functionEnv,
+    persistFunctionSecrets: (change) => void saveStoredSecrets(opts.dir, change),
     webhooks,
     storageDriver,
     s3: s3SettingsFromEnv(cfg.storage.s3ProtocolEnabled),
