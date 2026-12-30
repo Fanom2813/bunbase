@@ -341,7 +341,7 @@ export const DEFAULT_JWT_SECRET = 'super-secret-jwt-token-with-at-least-32-chara
  * single-binary build has no package.json to read and would report a fallback.
  * test/version.test.ts fails when the two differ.
  */
-export const BUNBASE_VERSION = '0.2.0'
+export const BUNBASE_VERSION = '0.2.1'
 /** The version to show: with the commits since that release, in a binary built between two (scripts/build-number.sh). */
 export const BUNBASE_BUILD = BUNBASE_VERSION + (process.env.BUNBASE_BUILD ?? '')
 /** When this program began to serve: another one after each start. */

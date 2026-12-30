@@ -2,6 +2,8 @@
 
 Written from the commit messages at each release: see [docs/releasing.md](docs/releasing.md).
 
+## [0.2.1](https://github.com/Fanom2813/bunbase/compare/v0.2.0...v0.2.1) (2026-12-30)
+
 ## [0.2.0](https://github.com/Fanom2813/bunbase/compare/v0.1.0...v0.2.0) (2026-12-30)
 
 ### ⚠ BREAKING CHANGES
