@@ -77,8 +77,11 @@ export async function deployFunctions(dir: string, to: { url: string; token: str
   return chosen
 }
 
-/** The server's side: answers the requests of {@link deployFunctions}. */
-export function deployReceiver(functions: FunctionFolder, token: string | undefined): (req: Request) => Promise<Response> {
+/**
+ * The server's side: answers the requests of {@link deployFunctions}.
+ * @param access the project's access token, which may do this too
+ */
+export function deployReceiver(functions: FunctionFolder, token: string | undefined, access: () => string | undefined = () => undefined): (req: Request) => Promise<Response> {
   const { root } = functions
   const refuse = (status: number, message: string) => Response.json({ message }, { status })
   let turn: Promise<unknown> = Promise.resolve()
@@ -135,8 +138,9 @@ export function deployReceiver(functions: FunctionFolder, token: string | undefi
 
   return async (req) => {
     if (req.method !== 'POST') return refuse(405, 'use POST')
-    if (!token) return refuse(403, 'this server takes no functions: start it with BUNBASE_DEPLOY_TOKEN set')
-    if (!safeEqual(req.headers.get('authorization') ?? '', `Bearer ${token}`)) return refuse(401, 'the deploy token is not right')
+    const tokens = [token, access()].filter((t) => t !== undefined)
+    if (!tokens.length) return refuse(403, 'this server takes no functions: start it with BUNBASE_DEPLOY_TOKEN set')
+    if (!tokens.some((t) => safeEqual(req.headers.get('authorization') ?? '', `Bearer ${t}`))) return refuse(401, 'the deploy token is not right')
     const mine = turn.then(() => receive(req))
     turn = mine.catch(() => {})
     return mine.catch((e: Error) => refuse(500, e.message))

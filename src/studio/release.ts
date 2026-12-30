@@ -11,6 +11,7 @@ import { mkdir, readdir, rename, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { sha256Hex } from '../crypto.js'
+import { CONNECT_MODULE, CONNECT_REPLACED } from './connect.js'
 import { StudioPack, writePack } from './pack.js'
 import { LOGO_LAYERS, LOGO_PNG, LOGO_SVG, LOGO_TOP, wordmark } from './logo.js'
 import { ORANGE, THEME } from './theme.js'
@@ -21,7 +22,7 @@ export const STUDIO_RELEASE = '2026.12.21-sha-0ceff90'
 const LAYER = 'sha256:86bb55d9b64a528c47582ac08fa9a3e255fb7b1925af56d443a9ebf27ceb4271'
 const PUBLIC_DIR = 'app/apps/studio/.output/public/'
 /** Raise when `customize` changes, so cached packs are rebuilt. */
-const REVISION = 9
+const REVISION = 10
 
 const PACK_NAME = `studio-${STUDIO_RELEASE}-${REVISION}.pack`
 
@@ -68,6 +69,7 @@ const REPLACED: { in: RegExp; from: RegExp; to: string }[] = [
   { in: /^assets\/.*\.js$/, from: /#3ECF8E/gi, to: ORANGE },
   { in: /^assets\/index-.*\.css$/, from: /#24b47e/g, to: 'var(--primary)' },
   { in: /^assets\/index-.*\.css$/, from: /$(?![\s\S])/, to: THEME },
+  ...CONNECT_REPLACED,
 ]
 
 /** Pictures of Supabase's own logo, by what they become. The icon beside its client library stays: it stands for that library. */
@@ -117,21 +119,26 @@ function rebrand(files: Map<string, Uint8Array>): void {
     if (text !== before) files.set(path, Buffer.from(/\.(js|css)$/.test(path) ? `/* ${CHANGED} */\n${text}` : `${text}<!-- ${CHANGED} -->`))
   }
   REPLACED.forEach((r, i) => expect(hits[i], r.from))
-  // Browsers keep files under assets/ for a year, so a stylesheet that changed needs another name.
-  const sheet = [...files.keys()].filter((path) => /^assets\/index-.*\.css$/.test(path))
-  if (sheet.length !== 1) throw new Error(`Studio ${STUDIO_RELEASE}: ${sheet.length} main stylesheets`)
-  const name = sheet[0].slice('assets/'.length)
-  const renamed = name.replace(/\.css$/, `-${REVISION}.css`)
-  files.set(`assets/${renamed}`, files.get(sheet[0])!)
-  files.delete(sheet[0])
-  for (const [path, body] of files) {
-    if (!/\.(js|html)$/.test(path)) continue
-    const text = Buffer.from(body).toString()
-    if (text.includes(name)) files.set(path, Buffer.from(text.replaceAll(name, renamed)))
-  }
   for (const [path, body] of files) {
     if (!/\.(js|html|svg)$/.test(path) || path === 'img/libraries/supabase-icon.svg') continue
     if (THEIR_LOGO.test(Buffer.from(body).toString())) throw new Error(`Studio ${STUDIO_RELEASE}: Supabase's logo is still in ${path}`)
+  }
+}
+
+/** Browsers keep files under assets/ for a year, so those of another revision need other addresses: a folder of their own. */
+function versionAssets(files: Map<string, Uint8Array>): void {
+  const old = [...files.keys()].filter((path) => path.startsWith('assets/'))
+  const known = new Set(old)
+  const moved = (path: string) => path.replace('assets/', `assets/${REVISION}/`)
+  for (const [path, body] of files) {
+    if (!/\.(js|css|html)$/.test(path)) continue
+    const text = Buffer.from(body).toString()
+    const after = text.replace(/\bassets\/[^"'`)\\\s,;?#]+/g, (p) => (known.has(p) ? moved(p) : p))
+    if (after !== text) files.set(path, Buffer.from(after))
+  }
+  for (const path of old) {
+    files.set(moved(path), files.get(path)!)
+    files.delete(path)
   }
 }
 
@@ -139,6 +146,8 @@ async function customize(files: Map<string, Uint8Array>): Promise<void> {
   for (const path of files.keys()) if (UNUSED.test(path)) files.delete(path)
   if (!files.has('_shell.html')) throw new Error(`Studio ${STUDIO_RELEASE}: no _shell.html`)
   rebrand(files)
+  files.set('assets/bunbase-connect.js', Buffer.from(CONNECT_MODULE))
+  versionAssets(files)
   files.set('THIRD_PARTY_NOTICES.txt', await Bun.file(join(import.meta.dirname, '../../THIRD_PARTY_NOTICES.md')).bytes())
 }
 

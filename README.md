@@ -71,14 +71,18 @@ bunbase keys             # print the API keys (--s3 for the S3 keys)
 bunbase gen types        # print a TypeScript Database type for your schema
 bunbase db reset         # wipe the database and local files, then run migrations and seed again
 bunbase db diff          # SQL for schema changes that are not in a migration yet (-f <name> saves it)
+bunbase db pull          # save those changes as a migration
 bunbase db export        # database, roles and stored files in one archive (-o <file>)
 bunbase db import        # make a database from such an archive
 bunbase functions new    # start a new Edge Function
-bunbase functions deploy # send functions to another Bunbase server
+bunbase functions deploy # send functions to the linked project
+bunbase link <address>   # work on a project that runs somewhere else
+bunbase db push          # run new migrations on it
 bunbase storage sync     # move files after changing where a bucket is kept
 ```
 
-`bunbase --help` lists every option.
+`bunbase --help` lists every option. [Working on a project from your computer](docs/cli.md) explains `link`, coding assistants and
+ORMs; Studio shows all of it with your project's own values under **Connect**.
 
 ## Database engines
 
@@ -88,7 +92,7 @@ asked, or to change it later: `bunbase engine install native` (or `wasm`, `memor
 
 | Engine | What it is | Use it for |
 |---|---|---|
-| `native` | PostgreSQL 17, downloaded on the first start (about 12 MB) and reachable only through a private socket | everything |
+| `native` | PostgreSQL 17, downloaded on the first start (about 12 MB) and reachable only from the same computer | everything |
 | `wasm` | [PGlite](https://pglite.dev), PostgreSQL compiled to WebAssembly. One query at a time, and it takes several hundred MB of memory | development where `native` does not run |
 | `memory` | an in-memory imitation in plain JavaScript. **Row-level security is not enforced**, and there is no Studio, cron or queues | throwaway previews |
 

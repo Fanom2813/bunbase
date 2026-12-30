@@ -10,6 +10,7 @@
  */
 import { dbArchive, dbDiff, dbPristine, dbPull, dbReset, inspect } from './cli/db.js'
 import { chooseEngine, engineCommand } from './cli/engine.js'
+import { dbPush, init, link, linkedTypes, migration, readLink, unlink } from './cli/link.js'
 import { manage } from './cli/manager.js'
 import { parseArgs, printHelp, resolveDataDir, type CliOptions } from './cli/options.js'
 import { refuseIfServerRunning, refuseIfUnshareableServer } from './cli/running-server.js'
@@ -25,6 +26,7 @@ import { BUNBASE_BUILD } from './types.js'
 
 async function genTypes(opts: CliOptions): Promise<void> {
   // `bunbase gen types [typescript]` - emit a Supabase-shaped Database type to stdout
+  if (opts.linked) return void process.stdout.write(await linkedTypes(opts))
   const project = await loadSupabaseProject(opts.dir)
   const backend = await createBackend({
     migrations: project.migrations,
@@ -39,13 +41,14 @@ async function functions(opts: CliOptions): Promise<void> {
   const [sub, ...names] = opts.positionals
   if (sub === 'new' && names.length === 1) return void console.log(`  wrote ${await newFunction(opts.dir, names[0])}`)
   if (sub !== 'deploy') {
-    console.error('usage: bunbase functions new <name>\n       bunbase functions deploy [name ...] --url <server> [--prune]')
+    console.error('usage: bunbase functions new <name>\n       bunbase functions deploy [name ...] [--url <server>] [--prune]')
     process.exit(1)
   }
-  const token = checkDeployToken(process.env.BUNBASE_DEPLOY_TOKEN)
-  if (!opts.url || !token) throw new ConfigError('functions deploy needs --url <server>, and BUNBASE_DEPLOY_TOKEN with the token that server was started with')
-  const sent = await deployFunctions(opts.dir, { url: opts.url, token }, names, loadProjectConfig(opts.dir).functions, opts.prune)
-  console.log(`  deployed to ${opts.url}: ${sent.join(', ')}`)
+  // a server that was named goes before the linked project
+  const to = opts.url ? { url: opts.url, token: checkDeployToken(process.env.BUNBASE_DEPLOY_TOKEN) } : readLink(opts.dir)
+  if (!to?.token) throw new ConfigError('functions deploy needs a linked project (bunbase link <its address>), or --url <server> with BUNBASE_DEPLOY_TOKEN set to the token that server was started with')
+  const sent = await deployFunctions(opts.dir, { url: to.url, token: to.token }, names, loadProjectConfig(opts.dir).functions, opts.prune)
+  console.log(`  deployed to ${to.url}: ${sent.join(', ')}`)
 }
 
 async function keys(opts: CliOptions): Promise<void> {
@@ -86,12 +89,12 @@ async function storageSync(opts: CliOptions): Promise<void> {
 }
 
 type Command = (opts: CliOptions) => Promise<void>
-const DB: Record<string, Command> = { diff: dbDiff, pull: dbPull, export: dbArchive, import: dbArchive, pristine: dbPristine, reset: dbReset }
+const DB: Record<string, Command> = { diff: dbDiff, pull: dbPull, push: dbPush, export: dbArchive, import: dbArchive, pristine: dbPristine, reset: dbReset }
 
 async function db(opts: CliOptions): Promise<void> {
   const sub = opts.positionals[0]
   if (!Object.hasOwn(DB, sub ?? '')) {
-    console.error(`unknown db subcommand: ${sub ?? '(none)'} (supported: reset, diff, pull, export, import, pristine)`)
+    console.error(`unknown db subcommand: ${sub ?? '(none)'} (supported: reset, diff, pull, push, export, import, pristine)`)
     process.exit(1)
   }
   await DB[sub](opts)
@@ -102,7 +105,7 @@ async function start(opts: CliOptions): Promise<void> {
   await runProject(opts)
 }
 
-const COMMANDS: Record<string, Command> = { manager: manage, start, engine: engineCommand, migrate: runProject, status: runProject, storage: storageSync, db, inspect, gen: genTypes, functions, keys }
+const COMMANDS: Record<string, Command> = { manager: manage, init, link, unlink, migration, start, engine: engineCommand, migrate: runProject, status: runProject, storage: storageSync, db, inspect, gen: genTypes, functions, keys }
 
 async function main(): Promise<void> {
   if (['--version', '-v', 'version'].includes(process.argv[2])) return console.log(BUNBASE_BUILD)

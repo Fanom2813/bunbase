@@ -111,6 +111,8 @@ export interface BackendConfig {
   functions?: Map<string, import('./functions/handler.js').EdgeFunction> | Record<string, import('./functions/handler.js').EdgeFunction>
   /** Answers `bunbase functions deploy`, at /bunbase/v1/functions. Without it that path does not exist. */
   deployFunctions?: (req: Request) => Promise<Response>
+  /** Answers `bunbase link` and its commands at /bunbase/v1/, and coding assistants at /mcp. Checks its own token. */
+  remoteAccess?: (req: Request, url: URL) => Promise<Response>
   /** Extra env/secrets exposed to functions in ctx.env, and in process.env of those with their own process (e.g. from supabase/functions/.env). */
   functionEnv?: Record<string, string>
   /** Mail transport for OTP/magic-link/recovery emails. Default: console logger. */

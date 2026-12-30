@@ -27,6 +27,8 @@ export interface RunningStudio {
   url: string
   port: number
   close: () => Promise<void>
+  /** what answers its calls */
+  api: StudioApi
 }
 
 const TYPES: Record<string, string> = {
@@ -230,5 +232,5 @@ export function startStudio(backend: BunbaseBackend, opts: StudioOptions): Runni
       return new Response('Internal Server Error', { status: 500 })
     },
   })
-  return { url: `http://${hostname}:${server.port}`, port: server.port!, close: () => server.stop(true) }
+  return { url: `http://${hostname}:${server.port}`, port: server.port!, api, close: () => server.stop(true) }
 }

@@ -48,6 +48,8 @@ export interface NativeEngineOptions {
   cacheDir?: string
   /** sink for progress lines (download, install); no-op when omitted */
   log?: (msg: string) => void
+  /** Also listen on this port of 127.0.0.1, for the user `postgres` with this password. */
+  tcp?: { port: number; password: string }
 }
 
 function target(): string {
@@ -157,6 +159,10 @@ async function download(version: string, t: string, root: string, dir: string, l
   }
 }
 
+const HBA_FILE = 'bunbase_hba.conf'
+/** Room for programs that use the port, such as an ORM. */
+const TCP_CONNECTIONS = 30
+
 const TUNED_CONF = `
 # bunbase: memory-lean settings for an embedded, single-app Postgres
 listen_addresses = ''
@@ -208,12 +214,22 @@ export async function createNativeEngine(opts: NativeEngineOptions): Promise<DbE
   const sockDir = mkdtempSync(join(tmpdir(), 'tb-'))
   chmodSync(sockDir, 0o700)
 
+  // For other programs on this computer: a port, with a password. Bunbase itself keeps to the socket.
+  const own = /^\s*listen_addresses\s*=\s*'[^']/m.test(readFileSync(join(opts.dataDir, 'postgresql.conf'), 'utf8'))
+  const tcp = own ? undefined : opts.tcp
+  const port = tcp?.port ?? 5432
+  if (tcp) {
+    // the file initdb made trusts everyone who reaches a port
+    writeFileSync(join(opts.dataDir, HBA_FILE), 'local all all trust\nhost all all 127.0.0.1/32 scram-sha-256\n', { mode: 0o600 })
+  }
+
   let childExited = false
   const child = Bun.spawn([bin('postgres'),
     '-D', opts.dataDir,
     '-k', sockDir,
     // on the command line, so data dirs whose config says 10 have room for the pool too
-    '-c', `max_connections=${poolSize() + SPARE_CONNECTIONS}`,
+    '-c', `max_connections=${poolSize() + SPARE_CONNECTIONS + (tcp ? TCP_CONNECTIONS : 0)}`,
+    ...(tcp ? ['-p', String(port), '-c', 'listen_addresses=127.0.0.1', '-c', `hba_file=${join(opts.dataDir, HBA_FILE)}`] : []),
     // quieter when idle: logical replication cannot run at wal_level minimal anyway, and the background writer
     // looked at the buffers 5 times a second (once a second here; the checkpointer does the real work)
     '-c', 'max_logical_replication_workers=0',
@@ -244,7 +260,7 @@ export async function createNativeEngine(opts: NativeEngineOptions): Promise<DbE
   }
   process.once('exit', killChild)
 
-  const socketPath = join(sockDir, '.s.PGSQL.5432')
+  const socketPath = join(sockDir, `.s.PGSQL.${port}`)
   const target: PgTarget = { path: socketPath, username: 'postgres', database: 'postgres' }
   const waitUntilReady = async (): Promise<void> => {
     // Two different waits. A socket that refuses connections means the
@@ -297,6 +313,11 @@ export async function createNativeEngine(opts: NativeEngineOptions): Promise<DbE
   }
 
   await waitUntilReady()
+  if (tcp) {
+    const sql = openSql(target, 1)
+    // (hexadecimal, made by us)
+    await sql.unsafe(`set password_encryption = 'scram-sha-256'; alter role postgres password '${tcp.password.replace(/[^\w-]/g, '')}'`).finally(() => sql.close({ timeout: 0 }))
+  }
   const engine = createPgPool({
     target,
     onClose: async () => {
@@ -317,7 +338,7 @@ export async function createNativeEngine(opts: NativeEngineOptions): Promise<DbE
     },
   })
   // (postgres.js, pg and Bun.SQL each read a socket's folder from a URL in their own way, but all of them know PGHOST)
-  engine.env = { SUPABASE_DB_URL: 'postgresql:///postgres', PGHOST: sockDir, PGUSER: 'postgres' }
+  engine.env = { SUPABASE_DB_URL: 'postgresql:///postgres', PGHOST: sockDir, PGPORT: String(port), PGUSER: 'postgres' }
   engine.onLog = (cb) => void logListeners.push(cb)
   return engine
 }

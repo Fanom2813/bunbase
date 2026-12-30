@@ -183,6 +183,8 @@ export function createGateway({ config, db, jwtSecret, opaqueKeys, log, logs, in
     // has a token of its own, no apikey
     if (path === '/bunbase/v1/functions' && config.deployFunctions) return config.deployFunctions(req)
 
+    if ((path === '/mcp' || path.startsWith('/bunbase/v1/')) && config.remoteAccess) return config.remoteAccess(req, url)
+
     // S3 protocol: authenticated by AWS Signature V4, not an apikey
     if (path === S3_PATH || path.startsWith(`${S3_PATH}/`)) {
       const res = await s3.handle(req, url)

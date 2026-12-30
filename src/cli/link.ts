@@ -1,0 +1,275 @@
+/**
+ * `bunbase init`, `link`, `unlink`, `migration` and `db push`, and what `db pull`, `gen types` and `functions deploy` do for
+ * a linked project: the Supabase CLI's commands, for a Bunbase that runs somewhere else. Its side is src/node/remote.ts.
+ */
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
+import { createInterface } from 'node:readline'
+import { Writable } from 'node:stream'
+import { snapshotFromJson } from '../db/schema-diff.js'
+import { createBackend } from '../index.js'
+import { managerHome, type Settings } from '../manager/projects.js'
+import { ConfigError } from '../node/config-toml.js'
+import { ddlFor, shadowNativeDataDir } from '../node/db-diff.js'
+import { loadProjectConfig } from '../node/load-config.js'
+import { createNativeEngine } from '../node/native/engine.js'
+import { loadSupabaseProject } from '../node/project.js'
+import { REMOTE_PATH, type PushResult, type RemoteMigration, type RemoteProject } from '../node/remote.js'
+import type { MigrationFile } from '../types.js'
+import { makeAccessToken } from './access.js'
+import type { CliOptions } from './options.js'
+import { makeOwnFolder } from './own-secret.js'
+
+export interface Link {
+  url: string
+  ref: string
+  name: string
+  token: string
+}
+
+const say = (m: string) => console.error(`  ${m}`)
+const linkFile = (dir: string): string => join(dir, '.bunbase', 'link.json')
+const migrationsDir = (dir: string): string => join(dir, 'supabase', 'migrations')
+const versionOf = (name: string): string => /^\d+/.exec(name)?.[0] ?? name
+const stamp = (): string => new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)
+
+export function readLink(dir: string): Link | undefined {
+  const file = linkFile(dir)
+  return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as Link) : undefined
+}
+
+function linked(dir: string): Link {
+  const link = readLink(dir)
+  if (!link) throw new ConfigError('This folder is not linked to a project yet: bunbase link <the address of your project>')
+  return link
+}
+
+const isThisComputer = (host: string) => host === 'localhost' || host.endsWith('.localhost') || host === '[::1]' || /^127\./.test(host)
+const isOwnNetwork = (host: string) => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)[\d.]+$/.test(host) || host.endsWith('.local')
+
+/** The project's address, without a path. The token must not cross the internet in the clear. */
+export function projectAddress(input: string): string {
+  const url = URL.parse(/^https?:\/\//.test(input) ? input : `https://${input}`)
+  if (!url?.hostname) throw new ConfigError(`"${input}" is not an address. It looks like https://api.example.com`)
+  if (url.protocol === 'http:' && !isThisComputer(url.hostname) && !isOwnNetwork(url.hostname)) {
+    throw new ConfigError(`Use https:// for ${url.hostname}: over http anybody on the way could read your access token.`)
+  }
+  return url.origin
+}
+
+async function ask(link: Pick<Link, 'url' | 'token'>, path: string, body?: unknown): Promise<Response> {
+  let res: Response
+  try {
+    res = await fetch(`${link.url}${REMOTE_PATH}${path}`, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: { authorization: `Bearer ${link.token}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      redirect: 'manual', // the token is for this address only
+      signal: AbortSignal.timeout(10 * 60_000),
+    })
+  } catch (e) {
+    throw new ConfigError(`${link.url} does not answer (${(e as Error).message}). Is the project running?`)
+  }
+  if (res.ok) return res
+  if (res.status >= 300 && res.status < 400) throw new ConfigError(`${link.url} leads to ${res.headers.get('location')}: link that address instead.`)
+  const message = ((await res.json().catch(() => null)) as { message?: string } | null)?.message
+  if (res.status === 401 && message) throw new ConfigError(`${link.url} does not accept this access token. Studio shows the right one under Connect > CLI; then run bunbase link again.`)
+  throw new ConfigError(`${link.url} answered ${res.status}: ${message ?? 'is it a Bunbase project?'}`)
+}
+
+/** The projects the manager runs on this computer, whose folders are the user's own. */
+function projectsHere(): { settings: Settings; dir: (ref: string) => string } | undefined {
+  const home = managerHome()
+  try {
+    return { settings: JSON.parse(readFileSync(join(home, 'manager.json'), 'utf8')) as Settings, dir: (ref) => join(home, 'projects', ref) }
+  } catch {
+    return undefined
+  }
+}
+
+function projectHere(url: string) {
+  const { hostname, port } = new URL(url)
+  if (!isThisComputer(hostname)) return undefined
+  const here = projectsHere()
+  const project = here?.settings.projects.find((p) => (port ? String(p.port) === port : hostname === `${p.ref}.${here.settings.baseDomain}`))
+  return project && { project, dir: here!.dir(project.ref) }
+}
+
+/** Ask for a secret, without showing what is typed. */
+async function askHidden(question: string): Promise<string> {
+  process.stderr.write(question)
+  const lines = createInterface({ input: process.stdin, output: new Writable({ write: (_c, _e, done) => done() }), terminal: true })
+  try {
+    return await new Promise<string>((done) => {
+      lines.question('', done)
+      lines.on('close', () => done(''))
+    })
+  } finally {
+    lines.close()
+    process.stderr.write('\n')
+  }
+}
+
+async function tokenFor(url: string): Promise<string> {
+  const given = process.env.BUNBASE_ACCESS_TOKEN?.trim()
+  if (given) return given
+  const here = projectHere(url)
+  if (here) return makeAccessToken(here.dir)
+  if (!process.stdin.isTTY) throw new ConfigError('Set BUNBASE_ACCESS_TOKEN to the access token of the project. Studio shows it under Connect > CLI.')
+  say('Paste the access token of the project. Studio shows it under Connect > CLI.')
+  const token = (await askHidden('  Access token: ')).trim()
+  if (!token) throw new ConfigError('No access token was given.')
+  return token
+}
+
+/** `bunbase link <address>`, or `--project-ref <ref>` for a project on this computer. */
+export async function link(opts: CliOptions): Promise<void> {
+  const [address] = opts.positionals
+  let url: string
+  if (address) url = projectAddress(address)
+  else if (opts.projectRef) {
+    const project = projectsHere()?.settings.projects.find((p) => p.ref === opts.projectRef)
+    if (!project) throw new ConfigError(`There is no project "${opts.projectRef}" on this computer. For one on another: bunbase link <its address>`)
+    url = `http://127.0.0.1:${project.port}`
+  } else throw new ConfigError('Which project? bunbase link <its address>, as Studio shows it under Connect > CLI')
+
+  const token = await tokenFor(url)
+  const project = (await (await ask({ url, token }, '/project')).json()) as RemoteProject
+  makeOwnFolder(opts.dir)
+  rmSync(linkFile(opts.dir), { force: true }) // so that the mode below holds
+  writeFileSync(linkFile(opts.dir), `${JSON.stringify({ url, ref: project.ref, name: project.name, token } satisfies Link, null, 2)}\n`, { mode: 0o600 })
+  say(`Linked to ${project.name} at ${url}`)
+  const [mine, theirs] = await both(opts.dir, { url, token })
+  if (theirs.some((m) => !mine.some((l) => versionOf(l.name) === m.version))) say('It has migrations this folder does not have. Get them with: bunbase db pull')
+}
+
+export async function unlink(opts: CliOptions): Promise<void> {
+  const link = linked(opts.dir)
+  rmSync(linkFile(opts.dir))
+  say(`Not linked to ${link.name} any more. The project itself is unchanged.`)
+}
+
+/** `bunbase init`: the folder of a new project. */
+export async function init(opts: CliOptions): Promise<void> {
+  mkdirSync(migrationsDir(opts.dir), { recursive: true })
+  const config = join(opts.dir, 'supabase', 'config.toml')
+  if (existsSync(config)) return say(`${config} is there already`)
+  writeFileSync(config, `# Settings of this project, as the Supabase CLI has them.\nproject_id = ${JSON.stringify(basename(opts.dir))}\n`)
+  makeOwnFolder(opts.dir)
+  say(`Wrote ${config}`)
+}
+
+async function writeMigration(dir: string, name: string, sql: string): Promise<string> {
+  const path = join(migrationsDir(dir), `${name}.sql`)
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, sql, { flag: 'wx' })
+  return path
+}
+
+const both = async (dir: string, link: Pick<Link, 'url' | 'token'>): Promise<[MigrationFile[], RemoteMigration[]]> => [
+  (await loadSupabaseProject(dir)).migrations,
+  (await (await ask(link, '/migrations')).json()) as RemoteMigration[],
+]
+
+/** `bunbase migration new <name>` and `migration list`. */
+export async function migration(opts: CliOptions): Promise<void> {
+  const [sub, name] = opts.positionals
+  if (sub === 'new' && name) {
+    if (!/^[\w-]+$/.test(name)) throw new ConfigError('Name a migration with letters, digits, - and _')
+    return say(`Wrote ${await writeMigration(opts.dir, `${stamp()}_${name}`, '')}`)
+  }
+  if (sub !== 'list') throw new ConfigError('usage: bunbase migration new <name>\n    bunbase migration list')
+  const [mine, theirs] = await both(opts.dir, linked(opts.dir))
+  const versions = [...new Set([...mine.map((m) => versionOf(m.name)), ...theirs.map((m) => m.version)])].sort()
+  console.log(`  ${'here'.padEnd(16)}${'project'.padEnd(16)}name`)
+  for (const v of versions) {
+    const [m, t] = [mine.find((x) => versionOf(x.name) === v), theirs.find((x) => x.version === v)]
+    console.log(`  ${(m ? v : '').padEnd(16)}${(t ? v : '').padEnd(16)}${(m?.name ?? t?.name ?? '').replace(/^\d+_/, '')}`)
+  }
+}
+
+/** `bunbase db push`: run the migrations the linked project does not have yet. */
+export async function dbPush(opts: CliOptions): Promise<void> {
+  const link = linked(opts.dir)
+  const [mine, theirs] = await both(opts.dir, link)
+  const missing = theirs.filter((t) => !mine.some((m) => versionOf(m.name) === t.version))
+  if (missing.length) {
+    throw new ConfigError(`${link.name} has migrations this folder does not have (${missing.map((m) => m.version).join(', ')}). Get them first: bunbase db pull`)
+  }
+  const wrong = mine.filter((m) => !/^\d+(_|$)/.test(m.name))
+  if (wrong.length) throw new ConfigError(`A migration's name starts with its version, as in 20260101120000_name.sql. This one does not: ${wrong[0].name}.sql`)
+  const pending = mine.filter((m) => !theirs.some((t) => t.version === versionOf(m.name)))
+  if (!pending.length) return say(`${link.name} is up to date.`)
+  say(`${opts.dryRun ? 'Would run' : 'To run'} on ${link.name} (${link.url}):`)
+  for (const m of pending) say(`  ${m.name}`)
+  if (opts.dryRun) return
+  if (!opts.yes) {
+    if (!process.stdin.isTTY) throw new ConfigError('Add --yes to run them without being asked.')
+    if (!/^y(es)?$/i.test(prompt('  Run them? [y/N]')?.trim() ?? '')) return say('Nothing was changed.')
+  }
+  const { applied, failed } = (await (await ask(link, '/migrations', { migrations: pending })).json()) as PushResult
+  for (const name of applied) say(`\u2713 ${name}`)
+  if (failed) throw new ConfigError(`${failed.name} failed, and changed nothing: ${failed.error}`)
+}
+
+/** What the linked project has that the migrations it ran do not make, as DDL. */
+async function remoteChanges(opts: CliOptions, link: Link, applied: MigrationFile[]): Promise<string[]> {
+  if (opts.engine === 'pgmem') throw new ConfigError('This compares two real databases: add --engine native')
+  const live = snapshotFromJson(await (await ask(link, '/schema')).text())
+  const shadow = await createBackend({
+    engine: opts.engine === 'native' ? await createNativeEngine({ dataDir: shadowNativeDataDir(), log: say }) : undefined,
+    autoExposeNewTables: loadProjectConfig(opts.dir).api.autoExposeNewTables,
+    migrations: applied,
+    log: () => {},
+  })
+  try {
+    return await ddlFor(shadow.db, live, 'public')
+  } finally {
+    await shadow.close()
+  }
+}
+
+/** The migrations of this folder that the project has run, once those it alone has are written here. */
+async function withHistory(dir: string, link: Link, write: boolean): Promise<MigrationFile[]> {
+  const [mine, theirs] = await both(dir, link)
+  const applied: MigrationFile[] = []
+  for (const t of theirs) {
+    let m = mine.find((x) => versionOf(x.name) === t.version)
+    if (!m) {
+      if (!t.statements) throw new ConfigError(`${link.name} ran migration ${t.version}, but did not keep its SQL. Put its file into ${migrationsDir(dir)} first.`)
+      // the name comes from the server and becomes a file's
+      const name = `${versionOf(t.version)}_${(t.name ?? '').replace(/^\d+_/, '').replace(/[^\w-]+/g, '_') || 'migration'}`
+      m = { name, sql: `${t.statements.map((s) => s.trimEnd().replace(/;$/, '')).join(';\n\n')};\n` }
+      if (write) say(`Wrote ${await writeMigration(dir, m.name, m.sql)}`)
+    }
+    applied.push(m)
+  }
+  return applied
+}
+
+/** `bunbase db diff --linked` */
+export async function linkedDiff(opts: CliOptions): Promise<string[]> {
+  const link = linked(opts.dir)
+  return remoteChanges(opts, link, await withHistory(opts.dir, link, false))
+}
+
+/** `bunbase db pull`, of a linked folder: the project's migrations, and one more for what was changed without any. */
+export async function linkedPull(opts: CliOptions): Promise<void> {
+  const link = linked(opts.dir)
+  const suffix = opts.positionals[1] || 'remote_schema'
+  if (!/^[\w-]+$/.test(suffix)) throw new ConfigError('Name a migration with letters, digits, - and _')
+  const ddl = await remoteChanges(opts, link, await withHistory(opts.dir, link, true))
+  if (!ddl.length) return say(`This folder has all of ${link.name}'s schema.`)
+  const m = { name: `${stamp()}_${suffix}`, sql: `${ddl.join('\n\n')}\n` }
+  const path = await writeMigration(opts.dir, m.name, m.sql)
+  try {
+    await ask(link, '/migrations/applied', m)
+  } catch (e) {
+    rmSync(path) // otherwise the next push would run it on what has it already
+    throw e
+  }
+  say(`Wrote ${path}, and noted at ${link.name} that it has this already.`)
+}
+
+/** `bunbase gen types --linked` */
+export const linkedTypes = async (opts: CliOptions): Promise<string> => (await ask(linked(opts.dir), '/types')).text()

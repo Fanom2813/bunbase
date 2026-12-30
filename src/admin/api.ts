@@ -50,7 +50,7 @@ function adminError(e: unknown): Response {
 
 /** Built-in edge-function vars bunbase injects - read-only, can't be edited/deleted. */
 const BUILTIN_SECRETS = new Set([
-  'SUPABASE_URL', 'SUPABASE_PUBLIC_URL', 'SUPABASE_DB_URL', 'PGHOST', 'PGUSER', 'SUPABASE_JWKS',
+  'SUPABASE_URL', 'SUPABASE_PUBLIC_URL', 'SUPABASE_DB_URL', 'PGHOST', 'PGPORT', 'PGUSER', 'SUPABASE_JWKS',
   'SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_PUBLISHABLE_KEYS', 'SUPABASE_SECRET_KEYS',
 ])
 

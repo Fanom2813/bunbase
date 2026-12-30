@@ -23,6 +23,10 @@ export interface StudioApiOptions {
   maxRows?: number
   /** the real server when the database is not the embedded one; shown in the Connect dialog */
   databaseUrl?: string
+  /** the port of the embedded one on 127.0.0.1, when it has one */
+  databasePort?: number
+  /** What the Connect panel shows. The token is made when somebody first looks; `database` is left out when it cannot be reached. */
+  connect?: () => { token: string; database?: { port: number; password: string } }
   /** which one it is when a manager runs several */
   project?: { ref: string; name: string }
 }
@@ -72,7 +76,7 @@ export class StudioApi {
     const url = opts.databaseUrl ? new URL(opts.databaseUrl) : null
     this.db = {
       host: url?.hostname || '127.0.0.1',
-      port: Number(url?.port) || 5432,
+      port: Number(url?.port) || opts.databasePort || 5432,
       name: url?.pathname.slice(1) || 'postgres',
       user: decodeURIComponent(url?.username ?? '') || 'postgres',
     }
@@ -225,7 +229,14 @@ export class StudioApi {
       case 'POST /platform/telemetry/event':
         return json({})
       case 'GET /enabled-features-overrides':
-        return json({ disabled_features: this.logs.available ? DISABLED_FEATURES : [...DISABLED_FEATURES, 'logs:all'] })
+        return json({
+          disabled_features: [
+            ...DISABLED_FEATURES,
+            ...(this.logs.available ? [] : ['logs:all']),
+            // the parts of Connect that need a database with a port
+            ...(this.opts.databasePort || this.opts.databaseUrl ? [] : ['project_connection:show_orms']),
+          ],
+        })
       case 'GET /get-deployment-commit':
         return json({ commitSha: 'development', commitTime: 'unknown' })
       case 'GET /cli-release-version':
@@ -271,6 +282,8 @@ export class StudioApi {
     switch (`${method} ${path}`) {
       case 'GET ':
         return json({ ...this.info, connectionString: '', restUrl })
+      case 'GET /connect':
+        return json(this.opts.connect?.() ?? {})
       case 'GET /databases':
         return json([
           {

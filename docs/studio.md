@@ -17,7 +17,7 @@ second server: its pages are static files that ship with Bunbase, and the API be
   `service_role` key. Everyone is asked when `NODE_ENV=production`, when `BUNBASE_API_EXTERNAL_URL` or the site
   URL is a public address, or with `login = true` (`false` never asks on this computer). **Set one of these before putting a proxy or tunnel in front**: a proxy can make its visitors
   look local. Use HTTPS there, as the password is sent with every request.
-- **For coding assistants:** an MCP server at `/api/mcp` (`?read_only=true` for one that cannot change anything).
+- **Connect:** what an app, a folder, an ORM or a coding assistant needs to reach this project; see [the CLI](cli.md).
 
 ```toml
 [studio]

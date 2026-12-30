@@ -67,9 +67,17 @@ export interface CliOptions {
   url?: string
   /** `functions deploy --prune`: remove functions the project does not have */
   prune: boolean
+  /** `link --project-ref`: a project of the manager on this computer */
+  projectRef?: string
+  /** `db pull|diff`, `gen types`: ask the linked project, or (`--local`) this folder's own database. Undefined when not said. */
+  linked?: boolean
+  /** `db push --dry-run` */
+  dryRun: boolean
+  /** `db push --yes`: do not ask */
+  yes: boolean
 }
 
-const VALUE_FLAGS = ['port', 'host', 'dir', 'data-dir', 'storage-dir', 'storage', 'jwt-secret', 'database-url', 'db-pool', 'file', 'out', 'url', 'engine'] as const
+const VALUE_FLAGS = ['port', 'host', 'dir', 'data-dir', 'storage-dir', 'storage', 'jwt-secret', 'database-url', 'db-pool', 'file', 'out', 'url', 'engine', 'project-ref'] as const
 const SHORT = { p: 'port', f: 'file', o: 'out', h: 'help' } as const
 
 /** The flags, read with Bun's `util.parseArgs`. A flag that takes a value takes the next word as it, even one that starts with `-` (a secret can). */
@@ -87,7 +95,8 @@ function parseFlags(args: string[]) {
     options: {
       port: { type: 'string' }, host: { type: 'string' }, dir: { type: 'string' }, 'data-dir': { type: 'string' }, 'storage-dir': { type: 'string' }, 'db-pool': { type: 'string' },
       storage: { type: 'string' }, 'jwt-secret': { type: 'string' }, 'database-url': { type: 'string' }, file: { type: 'string' }, out: { type: 'string' },
-      url: { type: 'string' }, engine: { type: 'string' },
+      url: { type: 'string' }, engine: { type: 'string' }, 'project-ref': { type: 'string' },
+      linked: { type: 'boolean' }, local: { type: 'boolean' }, 'dry-run': { type: 'boolean' }, yes: { type: 'boolean' }, typescript: { type: 'boolean' },
       memory: { type: 'boolean' }, force: { type: 'boolean' }, s3: { type: 'boolean' }, prod: { type: 'boolean' }, prune: { type: 'boolean' }, help: { type: 'boolean' },
     },
   })
@@ -124,6 +133,8 @@ export function parseArgs(argv: string[]): CliOptions {
     s3: false,
     url: process.env.BUNBASE_DEPLOY_URL || undefined,
     prune: false,
+    dryRun: false,
+    yes: false,
   }
   let parsed: ReturnType<typeof parseFlags>
   try {
@@ -169,6 +180,10 @@ export function parseArgs(argv: string[]): CliOptions {
   if (values.s3) opts.s3 = true
   if (values.url !== undefined) opts.url = values.url
   if (values.prune) opts.prune = true
+  if (values['project-ref'] !== undefined) opts.projectRef = values['project-ref']
+  if (values.linked || values.local) opts.linked = !values.local
+  if (values['dry-run']) opts.dryRun = true
+  if (values.yes) opts.yes = true
   // an empty BUNBASE_ENGINE (`BUNBASE_ENGINE= bunbase start`) means unset
   if (values.engine !== undefined) opts.engine = engineNamed(values.engine, '--engine')
   else if (process.env.BUNBASE_ENGINE) opts.engine = engineNamed(process.env.BUNBASE_ENGINE, 'BUNBASE_ENGINE')
@@ -225,18 +240,21 @@ Usage: bunbase [command] [options]
              domains. They are kept in ~/.bunbase (BUNBASE_HOME). Takes --port (54320) and --host.
 
 Commands, for one project in a folder of its own:
+  init       make the supabase/ folder of a project
   start      start the server
   migrate    apply pending supabase/migrations/*.sql and exit
   status     list applied migrations
   version    print the version of bunbase
   keys       print anon and service_role keys (--s3: the S3 access key, secret and region instead)
-  gen types  print a TypeScript Database type for the current schema
+  gen types  print a TypeScript Database type for the current schema (--linked: the linked project's)
   engine     show the project's database engine
   engine install <native|wasm|memory>
              download an engine and use it for this project
   db reset   wipe the database + storage and re-run migrations and seed
-  db diff    print DDL for schema changes not yet in migrations (-f <name> to write a migration)
-  db pull    write the current schema delta as a migration and mark it applied ([name] optional)
+  db diff    print DDL for schema changes not yet in migrations (-f <name> to write a migration;
+             --linked: those of the linked project)
+  db pull    write the current schema delta as a migration and mark it applied ([name] optional).
+             In a linked folder that is the project's, with the migrations it ran; --local: this folder's
   db export  write the database, roles and stored files to an archive (-o <file>, native engine)
   db import  create the database from an archive (<file>; --force replaces a stopped one)
   db pristine
@@ -245,11 +263,23 @@ Commands, for one project in a folder of its own:
   functions new <name>
              write a first edge function to supabase/functions/<name>/index.ts
   functions deploy [name ...]
-             send edge functions (all, or those named) to a running server: --url <its URL>, and the
-             same BUNBASE_DEPLOY_TOKEN here and there. --prune removes those the project does not have
+             send edge functions (all, or those named) to the linked project, or to --url <its URL> with
+             the same BUNBASE_DEPLOY_TOKEN here and there. --prune removes those the project does not have
   storage sync
              move files to where the settings say, after changing a bucket's storage
   inspect    per-table row counts and on-disk size
+
+To work on a project that runs somewhere else, as with the Supabase CLI:
+  link <address>
+             link this folder to it. The address and the access token it asks for are in Studio, under
+             Connect > CLI (or BUNBASE_ACCESS_TOKEN). A project of this computer: --project-ref <ref>
+  unlink     forget it
+  migration new <name>
+             write an empty migration to supabase/migrations
+  migration list
+             which migrations are here, and which the project ran
+  db push    run the migrations it does not have yet (--dry-run only lists them, --yes does not ask)
+  db pull, db diff --linked, gen types --linked and functions deploy work with it too
 
 Options:
       --prod            start for real use: on the network, in production mode, with a secret

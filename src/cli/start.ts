@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { createBackend, createPgmemEngine, type BunbaseBackend } from '../index.js'
 import { ConfigError } from '../node/config-toml.js'
 import { checkDeployToken, deployReceiver } from '../node/deploy-functions.js'
+import { remoteAccess } from '../node/remote.js'
 import { FsStorageDriver } from '../node/fs-driver.js'
 import { loadProjectConfig } from '../node/load-config.js'
 import { loadFunctionEnv, loadFunctions } from '../node/load-functions.js'
@@ -16,8 +17,10 @@ import { removeServerLock, writeServerLock } from '../node/server-lock.js'
 import { isNetworkExposed } from '../security.js'
 import { S3StorageDriver, s3StorageFromEnv } from '../storage/s3-driver.js'
 import { SplitStorageDriver } from '../storage/storage-places.js'
+import { PROJECT, StudioApi, type StudioApiOptions } from '../studio/api.js'
 import { isLoopback, startStudio, type RunningStudio } from '../studio/server.js'
 import { BUNBASE_VERSION, type BucketSeed } from '../types.js'
+import { accessToken, databasePassword, makeAccessToken } from './access.js'
 import { resolveDataDir, storagePlaces, usesS3, type CliOptions } from './options.js'
 import { createOwnSecret } from './own-secret.js'
 import { openNativeForReading, refuseIfUnshareableServer, runViaServer } from './running-server.js'
@@ -96,11 +99,17 @@ async function freePort(opts: CliOptions): Promise<number> {
   return free
 }
 
+/** The port other programs reach the database at, one after the API's as in Supabase. Without one all else works. */
+async function freeDatabasePort(port: number): Promise<number | undefined> {
+  if ((await findAvailablePort(port, '127.0.0.1', 1)) !== null) return port
+  console.warn(`  ⚠ The database has no port of its own: ${port} is in use. Bunbase itself does not need it; an ORM would.`)
+}
+
 /** Set by the manager (src/manager) for the projects it runs. */
 const managed = process.env.BUNBASE_PROJECT_REF ? { ref: process.env.BUNBASE_PROJECT_REF, name: process.env.BUNBASE_PROJECT_NAME ?? process.env.BUNBASE_PROJECT_REF } : undefined
 
 /** Studio beside the API; null when it could not start, which must not take the API down. */
-function openStudio(backend: BunbaseBackend, opts: CliOptions, cfg: ReturnType<typeof loadProjectConfig>, at: { port: number; siteUrl: string; apiExternalUrl: string }): RunningStudio | null {
+function openStudio(backend: BunbaseBackend, opts: CliOptions, cfg: ReturnType<typeof loadProjectConfig>, at: { port: number; siteUrl: string; apiExternalUrl: string }, shared: StudioApiOptions): RunningStudio | null {
   // as in Supabase, two after the API's port
   const studioPort = (managed ? undefined : cfg.studio.port) ?? at.port + 2
   try {
@@ -117,11 +126,7 @@ function openStudio(backend: BunbaseBackend, opts: CliOptions, cfg: ReturnType<t
             const host = URL.parse(u)?.hostname
             return !!host && host !== opts.host && !isLoopback(host)
           })),
-      dir: opts.dir,
-      dbSchemas: cfg.api.schemas,
-      maxRows: cfg.api.maxRows,
-      databaseUrl: opts.databaseUrl,
-      project: managed,
+      ...shared,
       log: (msg) => console.log(`  ${msg}`),
     })
   } catch (e) {
@@ -176,6 +181,9 @@ export async function runProject(opts: CliOptions): Promise<void> {
     if (await runViaServer(opts)) return
     refuseIfUnshareableServer(opts, opts.command)
   }
+  const port = opts.command === 'start' ? await freePort(opts) : opts.port
+  const databasePort = opts.command === 'start' && opts.engine === 'native' && !opts.databaseUrl ? await freeDatabasePort((managed ? undefined : cfg.dbPort) ?? port + 1) : undefined
+
   const engine = opts.databaseUrl
     ? undefined
     : opts.engine === 'native'
@@ -184,6 +192,7 @@ export async function runProject(opts: CliOptions): Promise<void> {
         : await createNativeEngine({
             dataDir: dataDir!,
             log: (msg) => console.log(`  ${msg}`),
+            tcp: databasePort ? { port: databasePort, password: databasePassword(opts.dir) } : undefined,
           })
       : opts.engine === 'pgmem'
         ? await createPgmemEngine()
@@ -194,8 +203,6 @@ export async function runProject(opts: CliOptions): Promise<void> {
   if (opts.engine === 'pgmem') {
     console.log('  ⚠ pg-mem engine: in-memory subset - no RLS, cron, or pgmq (realtime is unfiltered) - local dev / preview only')
   }
-
-  const port = opts.command === 'start' ? await freePort(opts) : opts.port
 
   const { mailer, sendEmailHook, mailDescription } = mailSettings(cfg)
   // bound to this computer, but with a public name on a proxy: no less in the open than a server that is bound to the network
@@ -237,6 +244,20 @@ export async function runProject(opts: CliOptions): Promise<void> {
   // initial value: a quota set through PUT /admin/v1/storage is persisted and
   // wins over both.
   const storageQuotaBytes = parseQuotaEnv(process.env.BUNBASE_STORAGE_QUOTA_BYTES) ?? cfg.storage.quota
+
+  const studioOptions: StudioApiOptions = {
+    dir: opts.dir,
+    dbSchemas: cfg.api.schemas,
+    maxRows: cfg.api.maxRows,
+    databaseUrl: opts.databaseUrl,
+    databasePort,
+    project: managed,
+    connect: () => ({ token: makeAccessToken(opts.dir), database: databasePort ? { port: databasePort, password: databasePassword(opts.dir) } : undefined }),
+  }
+  // these exist once the project serves
+  let served: BunbaseBackend | undefined
+  let studio: RunningStudio | null = null
+  let ownApi: StudioApi | undefined
 
   const backend = await createBackend({
     engine,
@@ -303,7 +324,13 @@ export async function runProject(opts: CliOptions): Promise<void> {
     migrations: project.migrations,
     seedSql: project.seedSql,
     functions,
-    deployFunctions: deployReceiver(functions, deployToken),
+    deployFunctions: deployReceiver(functions, deployToken, () => accessToken(opts.dir)),
+    remoteAccess: remoteAccess({
+      token: () => accessToken(opts.dir),
+      project: managed ?? { ref: PROJECT.ref, name: PROJECT.name },
+      backend: () => served,
+      mcp: (req, url) => (studio?.api ?? (ownApi ??= new StudioApi(served!, studioOptions))).handle(req, new URL(`/api/mcp${url.search}`, url), apiExternalUrl),
+    }),
     functionEnv,
     webhooks,
     storageDriver,
@@ -353,7 +380,8 @@ export async function runProject(opts: CliOptions): Promise<void> {
     functionEnv = { ...cfg.functionSecrets, ...(await loadFunctionEnv(opts.dir)) }
     backend.functions.setSecrets(functionEnv, before)
   })
-  const studio = cfg.studio.enabled || managed ? openStudio(backend, opts, cfg, { port, siteUrl, apiExternalUrl }) : null
+  studio = cfg.studio.enabled || managed ? openStudio(backend, opts, cfg, { port, siteUrl, apiExternalUrl }, studioOptions) : null
+  served = backend
   // the port and the database are ours, so no other server is receiving into this folder
   await localFiles.clearStaging((key) => backend.keepsPiece(key))
   console.log(`
@@ -362,6 +390,7 @@ export async function runProject(opts: CliOptions): Promise<void> {
            API URL: ${server.url}
             Studio: ${studio ? `${studio.url}${isNetworkExposed(opts.host) ? '  (password: the service_role key)' : ''}` : 'off'}
              Email: ${sendEmailHook || mailer ? mailDescription : isNetworkExposed(reachedAs) ? 'NOT CONFIGURED - no auth email is sent, and /inbox is off on a network-exposed host' : `dev inbox at ${server.url}/inbox (not delivered)`}
+          Database: ${databasePort ? `postgresql://postgres@127.0.0.1:${databasePort}/postgres  (password: in ${join(opts.dir, '.bunbase', 'db-password')})` : opts.databaseUrl ? 'your own' : 'no port of its own'}
     Mail templates: ${Object.keys(emailTemplates).length ? Object.keys(emailTemplates).join(', ') : 'built-in defaults'}
                SMS: ${smsDescription}
           Site URL: ${siteUrl}${apiExternalUrl === siteUrl ? '' : `\n      API external: ${apiExternalUrl}`}

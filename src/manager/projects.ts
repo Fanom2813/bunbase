@@ -264,7 +264,7 @@ export class Projects {
     return env
   }
 
-  /** Both of its ports must be free: the API's, and Studio's two above it. */
+  /** Two of its ports must be free: the API's, and Studio's two above it. The one between is the database's, which it can do without. */
   private async settlePort(p: Project): Promise<void> {
     for (let port = p.port; port < 65_000; port = this.nextPort(port + 10, p.ref)) {
       if ((await findAvailablePort(port, '127.0.0.1', 1)) === null || (await findAvailablePort(port + 2, '127.0.0.1', 1)) === null) continue

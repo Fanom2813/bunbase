@@ -47,6 +47,8 @@ export interface ProjectConfig {
   seed: SeedConfig
   /** `[db] pool_size`: most database connections open at once; unset means the machine decides */
   dbPoolSize?: number
+  /** `[db] port`: where other programs on this computer reach the database; one after the API's by default */
+  dbPort?: number
   /** `[edge_runtime.secrets]`: environment of the functions, beside supabase/functions/.env */
   functionSecrets: Record<string, string>
   /** per-function options keyed by function name ([functions.<name>]) */
@@ -211,6 +213,7 @@ export function loadProjectConfig(projectDir: string, env: NodeJS.ProcessEnv = p
     realtime: readRealtime(root),
     seed: readSeed(root),
     dbPoolSize: readPoolSize(root),
+    dbPort: getInt(tableAt(root, 'db'), 'port'),
     functions: readFunctions(root),
     functionSecrets: readFunctionSecrets(root),
   }

@@ -9,6 +9,7 @@ import { loadProjectConfig } from '../node/load-config.js'
 import { exportProject, importProject } from '../node/native/dump.js'
 import { createNativeEngine } from '../node/native/engine.js'
 import { loadSupabaseProject } from '../node/project.js'
+import { linkedDiff, linkedPull, readLink } from './link.js'
 import { resolveDataDir, storagePlaces, usesS3, type CliOptions } from './options.js'
 import { openNativeForReading, refuseIfServerRunning, refuseIfUnshareableServer, runViaServer } from './running-server.js'
 import { jwtSigningKeys } from './settings.js'
@@ -23,16 +24,20 @@ async function compared(opts: CliOptions) {
   }
 }
 
-/** DDL for schema changes that are not in the migrations yet. */
-export async function dbDiff(opts: CliOptions): Promise<void> {
+async function localDiff(opts: CliOptions): Promise<string[]> {
   refuseIfUnshareableServer(opts, 'db diff')
-  // `bunbase db diff [-f name]` - DDL for schema changes not yet in migrations
   const project = await loadSupabaseProject(opts.dir)
-  const ddl = await computeDbDiff({
+  return computeDbDiff({
     ...(await compared(opts)),
     autoExposeNewTables: loadProjectConfig(opts.dir).api.autoExposeNewTables,
     migrations: project.migrations,
   })
+}
+
+/** DDL for schema changes that are not in the migrations yet. */
+export async function dbDiff(opts: CliOptions): Promise<void> {
+  // `bunbase db diff [-f name]` - DDL for schema changes not yet in migrations
+  const ddl = opts.linked ? await linkedDiff(opts) : await localDiff(opts)
   if (ddl.length === 0) {
     console.error('No schema changes found.')
     return
@@ -51,6 +56,7 @@ export async function dbDiff(opts: CliOptions): Promise<void> {
 
 /** Writes those changes as a migration. */
 export async function dbPull(opts: CliOptions): Promise<void> {
+  if (opts.linked ?? readLink(opts.dir) !== undefined) return linkedPull(opts)
   refuseIfUnshareableServer(opts, 'db pull')
   // `bunbase db pull [name]` - write the current schema delta as a migration
   // and record it as already applied (so `start` won't re-run it)

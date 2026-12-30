@@ -33,7 +33,8 @@ export default {
 - **Changes** to the files are picked up while the server runs.
 - Every call needs a valid JWT or API key, unless config.toml says `[functions.<name>] verify_jwt = false`.
 
-**Deploy** to another server with `bunbase functions deploy [name ...] --url https://your-server`. Start that server with
+**Deploy** to a [linked](cli.md) project with `bunbase functions deploy [name ...]`. Without a link, add
+`--url https://your-server`. Start that server with
 `BUNBASE_DEPLOY_TOKEN` (32 characters or more) and set the same token where you deploy from. Whoever has it can run code on
 that server; without it, the server takes no functions. `.env` files are never sent. The Supabase CLI's own
 `functions deploy` only talks to Supabase.

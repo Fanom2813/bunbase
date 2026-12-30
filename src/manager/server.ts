@@ -71,7 +71,7 @@ export function startManager(opts: ManagerOptions): RunningManager {
   /** Studio's stylesheet, which our pages use too */
   let css: string | undefined
   void open().then(
-    (p) => (css = p.find('assets/index-', '.css')),
+    (p) => (css = p.find(/^assets\/\d+\/index-.*\.css$/)),
     (e: Error) => log(`Studio's pages are not available: ${e.message}`)
   )
 
