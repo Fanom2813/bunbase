@@ -8,6 +8,8 @@
  *   bunbase status    show applied migrations
  *   bunbase keys      print anon/service_role keys for the JWT secret
  */
+import { startAgain } from './cli/again.js'
+import { config } from './cli/config.js'
 import { dbArchive, dbDiff, dbPristine, dbPull, dbReset, inspect } from './cli/db.js'
 import { chooseEngine, engineCommand } from './cli/engine.js'
 import { dbPush, init, link, linkedTypes, migration, readLink, unlink } from './cli/link.js'
@@ -18,6 +20,7 @@ import { s3SettingsFromEnv } from './cli/settings.js'
 import { runProject } from './cli/start.js'
 import { createBackend, deriveS3Credentials, generateTypes } from './index.js'
 import { deriveApiKeys, deriveOpaqueKeys } from './jwt.js'
+import { hasPushedConfig } from './node/config-sync.js'
 import { ConfigError } from './node/config-toml.js'
 import { checkDeployToken, deployFunctions, newFunction } from './node/deploy-functions.js'
 import { loadProjectConfig } from './node/load-config.js'
@@ -102,10 +105,18 @@ async function db(opts: CliOptions): Promise<void> {
 
 async function start(opts: CliOptions): Promise<void> {
   await chooseEngine(opts)
-  await runProject(opts)
+  try {
+    await runProject(opts)
+  } catch (e) {
+    if (!hasPushedConfig(opts.dir)) throw e
+    // the next start takes the old settings back
+    console.error(e)
+    process.emit('exit', 1) // what stops the database
+    startAgain()
+  }
 }
 
-const COMMANDS: Record<string, Command> = { manager: manage, init, link, unlink, migration, start, engine: engineCommand, migrate: runProject, status: runProject, storage: storageSync, db, inspect, gen: genTypes, functions, keys }
+const COMMANDS: Record<string, Command> = { manager: manage, init, link, unlink, migration, config, start, engine: engineCommand, migrate: runProject, status: runProject, storage: storageSync, db, inspect, gen: genTypes, functions, keys }
 
 async function main(): Promise<void> {
   if (['--version', '-v', 'version'].includes(process.argv[2])) return console.log(BUNBASE_BUILD)

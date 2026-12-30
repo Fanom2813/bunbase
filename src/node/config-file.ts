@@ -9,25 +9,20 @@ import type { Database } from '../db/database.js'
 import { steersRuntime } from '../functions/process.js'
 import { CONFIG_TEMPLATE } from './config-template.js'
 import type { ProjectConfig } from './load-config.js'
+import { isTable, tomlKey, tomlLine, type Table, type Value } from './toml-edit.js'
 
-type Value = string | number | boolean | string[]
-interface Table {
-  [key: string]: Value | Table
-}
-
-const ENV_REF = /^\s*env\(\s*"?([A-Za-z0-9_]+)"?\s*\)\s*$/
-const isTable = (v: unknown): v is Table => typeof v === 'object' && v !== null && !Array.isArray(v)
+export const ENV_REF = /^\s*env\(\s*"?([A-Za-z0-9_]+)"?\s*\)\s*$/
 
 /** Tables whose entries are secrets under names of the user's choosing. */
 const SECRET_TABLES = ['secrets', 'vault', 'test_otp']
 
 /** What must not be shown: by the table or the name it is under, or an address that carries a password or a key. */
-const isSecret = (path: string[], value: string): boolean =>
+export const isSecret = (path: string[], value: string): boolean =>
   path.slice(0, -1).some((t) => SECRET_TABLES.includes(t)) ||
   /(secret|pass|password|token|key|credential)s?$/i.test(path.at(-1)!) ||
   /:\/\/[^/@\s]*@|[?&][^=&]*(key|token|secret|pass|sig|auth|code)[^=&]*=/i.test(value)
 
-const envName = (path: string[]) => `SUPABASE_${path.join('_').toUpperCase().replace(/[^A-Z0-9]+/g, '_')}`
+export const envName = (path: string[]) => `SUPABASE_${path.join('_').toUpperCase().replace(/[^A-Z0-9]+/g, '_')}`
 
 function withoutSecrets(table: Table, path: string[] = []): Table {
   const out: Table = {}
@@ -39,10 +34,6 @@ function withoutSecrets(table: Table, path: string[] = []): Table {
   }
   return out
 }
-
-const tomlKey = (k: string) => (/^[\w-]+$/.test(k) ? k : JSON.stringify(k))
-
-const tomlLine = (k: string, v: Value) => `${tomlKey(k)} = ${Array.isArray(v) ? `[${v.map((x) => JSON.stringify(x)).join(', ')}]` : JSON.stringify(v)}`
 
 function toToml(table: Table, path: string[] = []): string {
   const entries = Object.entries(table).filter(([, v]) => v !== undefined)
@@ -90,7 +81,19 @@ function put(root: Table, path: string, values: Record<string, Value | undefined
 
 const size = (bytes: number): string => (bytes > 0 && bytes % 1048576 === 0 ? `${bytes / 1048576}MiB` : String(bytes))
 
-export async function describeConfig(opts: { dir: string; ref: string; cfg: ProjectConfig; db: Database; authDefaults: Partial<AuthSettings> }): Promise<string> {
+export interface ConfigSource {
+  dir: string
+  ref: string
+  cfg: ProjectConfig
+  db: Database
+  authDefaults: Partial<AuthSettings>
+}
+
+/** The project's settings as a config.toml, without its secrets. */
+export const describeConfig = async (from: ConfigSource): Promise<string> => toToml(withoutSecrets(await settingsNow(from)))
+
+/** What the project is set to now. A secret may be in it. */
+export async function settingsNow(opts: ConfigSource): Promise<Table> {
   const { cfg, db } = opts
   let file: Table = {}
   try {
@@ -160,7 +163,9 @@ export async function describeConfig(opts: { dir: string; ref: string; cfg: Proj
       ...(b.allowed_mime_types ? { allowed_mime_types: b.allowed_mime_types } : {}),
     }
   }
-  return toToml(withoutSecrets(root))
+  // the server has the last word on these two
+  put(root, 'auth', { site_url: process.env.BUNBASE_SITE_URL || undefined, api_external_url: process.env.BUNBASE_API_EXTERNAL_URL || undefined })
+  return root
 }
 
 /** A value that the file reads from the environment stays that way. */
@@ -183,7 +188,7 @@ const FILE_KEYS: Record<string, RegExp> = {
 const PLAIN_PATH = /^(\.\/)?([\w@*-][\w@*. -]*\/)*[\w@*-][\w@*. -]*$/
 
 /** A variable that a project may give its functions: not what Bunbase tells them (its address and keys), nor what runs them. */
-const isOwnVariable = (name: string) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !/^(SUPABASE|SB|BUNBASE|PG|DENO)/i.test(name) && !steersRuntime(name)
+export const isOwnVariable = (name: string) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !/^(SUPABASE|SB|BUNBASE|PG|DENO)/i.test(name) && !steersRuntime(name)
 
 /**
  * A project's config, made safe to use on another computer, as nobody has read it yet. Every environment variable it asks for gets

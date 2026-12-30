@@ -7,7 +7,8 @@ export const CONFIG_TEMPLATE = `# Settings of a Bunbase project, in the format o
 # - "#name = ..." is off: remove the # to set it. It shows the default, or an example. The others are set to what they show.
 # - Never write a password or key in here, as this file goes into git: "env(NAME)" reads it from the environment.
 # - bunbase start reads this file when it starts. In a folder linked to a project this is a copy of the project's settings:
-#   a change here does not reach that project. Its tables are changed with migrations (bunbase migration new, bunbase db push).
+#   bunbase config push sends your changes to it, and bunbase config pull brings its changes here. Tables are changed with
+#   migrations (bunbase migration new, bunbase db push).
 
 # A name for this project.
 project_id = ""

@@ -4,6 +4,7 @@
  * (supabase/supabase, apps/studio/routes/api). SQL runs on the database directly;
  * users and files go through the same Auth and Storage APIs an app uses.
  */
+import { STARTED } from '../types.js'
 import { readdir, stat } from 'node:fs/promises'
 import { join, relative, resolve, sep } from 'node:path'
 import { jsonResponse } from '../http.js'
@@ -282,6 +283,8 @@ export class StudioApi {
     switch (`${method} ${path}`) {
       case 'GET ':
         return json({ ...this.info, connectionString: '', restUrl })
+      case 'GET /started':
+        return json({ started: STARTED })
       case 'GET /connect':
         return json(this.opts.connect?.() ?? {})
       case 'GET /databases':

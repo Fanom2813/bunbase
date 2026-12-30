@@ -10,6 +10,7 @@ import { ensurePostgres } from '../node/native/engine.js'
 import { findAvailablePort } from '../node/server.js'
 import { isNetworkExposed } from '../security.js'
 import { BUNBASE_BUILD, BUNBASE_VERSION } from '../types.js'
+import { PROGRAM, startAgain } from './again.js'
 import type { CliOptions } from './options.js'
 import { printUpdateNotice } from './update-notice.js'
 
@@ -18,7 +19,6 @@ const DEFAULT_PORT = 54320
 const RESTARTED = 'BUNBASE_RESTARTED'
 
 /** The program file as it is now: an update puts another one in its place while this one runs. */
-const PROGRAM = process.execPath
 const fileNow = (): string => {
   const s = statSync(PROGRAM, { throwIfNoEntry: false })
   return s ? `${s.ino} ${s.mtimeMs}` : ''
@@ -101,9 +101,7 @@ export async function manage(opts: CliOptions): Promise<void> {
     rmSync(lock, { force: true })
     rmSync(join(home, 'setup.html'), { force: true })
     if (!again) process.exit(0)
-    // The same process goes on as the new program, so a terminal or systemd that watches it notices nothing.
-    const args = process.argv.slice(process.env.BUNBASE_SINGLE_BINARY ? 2 : 1)
-    process.execve!(PROGRAM, [PROGRAM, ...args], { ...process.env, [RESTARTED]: String(manager.port) } as Record<string, string>)
+    startAgain({ [RESTARTED]: String(manager.port) })
   }
   process.on('SIGINT', () => void stop(false))
   process.on('SIGTERM', () => void stop(false))

@@ -3,7 +3,7 @@
  * (auth, api, storage, functions, oauth) share, resolving `env(VAR)` strings
  * against process.env (or a provided env).
  */
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 /** A parsed table: its scalar/array values plus nested child tables. */
@@ -21,12 +21,20 @@ function emptyTable(): ConfigTable {
 /** A mistake in the user's config file: the message is all they need, not a stack trace. */
 export class ConfigError extends Error {}
 
+/** The secrets that `bunbase config push` sent here, by the names config.toml reads them under. */
+export const configSecretsFile = (projectDir: string): string => join(projectDir, '.bunbase', 'config-secrets.json')
+export function configSecrets(projectDir: string): Record<string, string> {
+  const file = configSecretsFile(projectDir)
+  return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as Record<string, string>) : {}
+}
+
 /**
  * Parse config.toml at `projectDir/supabase/config.toml`; empty root if absent/unreadable.
  *
  * @throws if the file is not valid TOML, as the Supabase CLI does
  */
 export function loadConfigToml(projectDir: string, env: NodeJS.ProcessEnv = process.env): ConfigTable {
+  env = { ...env, ...configSecrets(projectDir) }
   const path = join(projectDir, 'supabase', 'config.toml')
   let text: string
   try {

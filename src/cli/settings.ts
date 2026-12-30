@@ -1,4 +1,5 @@
 /** Settings that come from config.toml and the environment together. */
+import { ConfigError } from '../node/config-toml.js'
 import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import type { JWK } from 'jose'
@@ -45,8 +46,7 @@ export function mailSettings(cfg: ProjectConfig) {
     try {
       new URL(sendEmailHook.uri)
     } catch {
-      console.error(`auth.hook.send_email: uri is not a valid URL: ${sendEmailHook.uri}`)
-      process.exit(1)
+      throw new ConfigError(`auth.hook.send_email: uri is not a valid URL: ${sendEmailHook.uri}`)
     }
   }
 
@@ -98,8 +98,7 @@ export function mailSettings(cfg: ProjectConfig) {
         // The project's own config.toml: its author is looking at this output,
         // and a typo should stop them now rather than surface as mail that
         // never arrives.
-        console.error(`auth.email.smtp: ${detail}`)
-        process.exit(1)
+        throw new ConfigError(`auth.email.smtp: ${detail}`)
       }
       // Injected by a platform for its tenants. Exiting here would take the
       // database down with the mail settings - and since one platform pushes
@@ -114,8 +113,7 @@ export function mailSettings(cfg: ProjectConfig) {
     }
   } else if (resendApiKey && !sendEmailHook) {
     if (!mailFrom) {
-      console.error('BUNBASE_RESEND_API_KEY is set but BUNBASE_MAIL_FROM is not (e.g. "My App <noreply@example.com>")')
-      process.exit(1)
+      throw new ConfigError('BUNBASE_RESEND_API_KEY is set but BUNBASE_MAIL_FROM is not (e.g. "My App <noreply@example.com>")')
     }
     // Fail here rather than on the first email: a typo in the gateway URL would
     // otherwise look like mail simply never arriving.
@@ -123,8 +121,7 @@ export function mailSettings(cfg: ProjectConfig) {
       try {
         new URL(resendEndpoint)
       } catch {
-        console.error(`BUNBASE_RESEND_ENDPOINT is not a valid URL: ${resendEndpoint}`)
-        process.exit(1)
+        throw new ConfigError(`BUNBASE_RESEND_ENDPOINT is not a valid URL: ${resendEndpoint}`)
       }
     }
     try {
@@ -137,8 +134,7 @@ export function mailSettings(cfg: ProjectConfig) {
       mailer = new ResendMailer({ apiKey: resendApiKey, from: mailFrom, endpoint: resendEndpoint })
       mailDescription = `${resendEndpoint ? new URL(resendEndpoint).host : 'Resend'} (from ${mailFrom})`
     } catch (e) {
-      console.error(e instanceof Error ? e.message : String(e))
-      process.exit(1)
+      throw new ConfigError(e instanceof Error ? e.message : String(e))
     }
   }
   return { mailer, sendEmailHook, mailDescription }
@@ -173,8 +169,7 @@ export function smsSettings(cfg: ProjectConfig, host: string) {
     try {
       new URL(smsApiUrl)
     } catch {
-      console.error(`auth.sms.twilio.api_url / BUNBASE_SMS_TWILIO_API_URL is not a valid URL: ${smsApiUrl}`)
-      process.exit(1)
+      throw new ConfigError(`auth.sms.twilio.api_url / BUNBASE_SMS_TWILIO_API_URL is not a valid URL: ${smsApiUrl}`)
     }
   }
   // Test phone numbers: the project's [auth.sms.test_otp], plus
@@ -219,8 +214,7 @@ export function emailTemplateFiles(cfg: ProjectConfig, dir: string) {
       try {
         entry.content = readFileSync(file, 'utf8')
       } catch (e) {
-        console.error(`auth.email.template.${name}: cannot read ${file}: ${e instanceof Error ? e.message : String(e)}`)
-        process.exit(1)
+        throw new ConfigError(`auth.email.template.${name}: cannot read ${file}: ${e instanceof Error ? e.message : String(e)}`)
       }
     }
     emailTemplates[name] = entry
@@ -247,8 +241,7 @@ export function s3SettingsFromEnv(enabledInConfig?: boolean): S3Config {
   const accessKeyId = process.env.BUNBASE_S3_ACCESS_KEY_ID?.trim() || undefined
   const secretAccessKey = process.env.BUNBASE_S3_SECRET_ACCESS_KEY?.trim() || undefined
   if (!!accessKeyId !== !!secretAccessKey) {
-    console.error('\n  \u2716 Set BUNBASE_S3_ACCESS_KEY_ID and BUNBASE_S3_SECRET_ACCESS_KEY together, or neither.\n')
-    process.exit(1)
+    throw new ConfigError('Set BUNBASE_S3_ACCESS_KEY_ID and BUNBASE_S3_SECRET_ACCESS_KEY together, or neither.')
   }
   const flag = process.env.BUNBASE_S3_ENABLED?.trim().toLowerCase()
   const enabledInEnv = flag === undefined || flag === '' ? undefined : !['0', 'false', 'no', 'off'].includes(flag)
@@ -264,12 +257,10 @@ export function s3SettingsFromEnv(enabledInConfig?: boolean): S3Config {
 export function cdnFromEnv(): CdnConfig | false {
   const { BUNBASE_CLOUDFLARE_ZONE_ID: zoneId, BUNBASE_CLOUDFLARE_API_TOKEN: apiToken, CDN_PURGE_ENDPOINT_URL: url, CDN_PURGE_ENDPOINT_KEY: key } = process.env
   if (!zoneId !== !apiToken) {
-    console.error('\n  \u2716 Set BUNBASE_CLOUDFLARE_ZONE_ID and BUNBASE_CLOUDFLARE_API_TOKEN together, or neither.\n')
-    process.exit(1)
+    throw new ConfigError('Set BUNBASE_CLOUDFLARE_ZONE_ID and BUNBASE_CLOUDFLARE_API_TOKEN together, or neither.')
   }
   if (url && !/^https?:$/.test(URL.parse(url)?.protocol ?? '')) {
-    console.error(`\n  \u2716 CDN_PURGE_ENDPOINT_URL is not an http(s) URL: ${url}\n`)
-    process.exit(1)
+    throw new ConfigError(`CDN_PURGE_ENDPOINT_URL is not an http(s) URL: ${url}`)
   }
   if (!zoneId && !url) return false
   return { ...(zoneId ? { cloudflare: { zoneId, apiToken: apiToken! } } : {}), ...(url ? { endpoint: { url, ...(key ? { key } : {}) } } : {}) }
@@ -296,8 +287,7 @@ export async function jwtSigningKeys(dir: string, path: string | undefined): Pro
 async function readSigningKeys(dir: string, path: string): Promise<JWK[]> {
   const file = [resolve(dir, path), resolve(dir, 'supabase', path)].find((f) => existsSync(f))
   if (!file) {
-    console.error(`auth.signing_keys_path: no such file: ${path}`)
-    process.exit(1)
+    throw new ConfigError(`auth.signing_keys_path: no such file: ${path}`)
   }
   return (await Bun.file(file).json()) as JWK[]
 }

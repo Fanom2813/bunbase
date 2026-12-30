@@ -30,7 +30,7 @@ export interface Link {
   token: string
 }
 
-const say = (m: string) => console.error(`  ${m}`)
+export const say = (m: string) => console.error(`  ${m}`)
 const linkFile = (dir: string): string => join(dir, '.bunbase', 'link.json')
 const migrationsDir = (dir: string): string => join(dir, 'supabase', 'migrations')
 const versionOf = (name: string): string => /^\d+/.exec(name)?.[0] ?? name
@@ -41,7 +41,7 @@ export function readLink(dir: string): Link | undefined {
   return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as Link) : undefined
 }
 
-function linked(dir: string): Link {
+export function linked(dir: string): Link {
   const link = readLink(dir)
   if (!link) throw new ConfigError('This folder is not linked to a project yet: bunbase link <the address of your project>')
   return link
@@ -60,7 +60,7 @@ export function projectAddress(input: string): string {
   return url.origin
 }
 
-async function ask(link: Pick<Link, 'url' | 'token'>, path: string, body?: unknown): Promise<Response> {
+export async function ask(link: Pick<Link, 'url' | 'token'>, path: string, body?: unknown): Promise<Response> {
   let res: Response
   try {
     res = await fetch(`${link.url}${REMOTE_PATH}${path}`, {
@@ -153,7 +153,7 @@ export async function unlink(opts: CliOptions): Promise<void> {
   say(`Not linked to ${link.name} any more. The project itself is unchanged.`)
 }
 
-const configFile = (dir: string) => join(dir, 'supabase', 'config.toml')
+export const configFile = (dir: string) => join(dir, 'supabase', 'config.toml')
 const defaultConfig = (dir: string) => explainedConfig({ project_id: basename(dir) })
 /** Whether nobody wrote in it: it is what `init` makes, now or in 0.1.0. */
 const isUntouched = (dir: string) => [defaultConfig(dir), `# Settings of this project, as the Supabase CLI has them.\nproject_id = ${JSON.stringify(basename(dir))}\n`].includes(readFileSync(configFile(dir), 'utf8'))
@@ -161,7 +161,7 @@ const isUntouched = (dir: string) => [defaultConfig(dir), `# Settings of this pr
 /** The project's own settings, into a folder that has none yet. One that somebody wrote is theirs. */
 async function writeConfig(opts: CliOptions, link: Pick<Link, 'url' | 'token'>): Promise<void> {
   const path = configFile(opts.dir)
-  if (existsSync(path) && !isUntouched(opts.dir)) return say(`${path} is there already, and stays as it is. To get the project's settings, move it away and link again.`)
+  if (existsSync(path) && !isUntouched(opts.dir)) return say(`${path} is there already, and stays as it is. To see how the project differs: bunbase config diff. To get its settings: bunbase config pull`)
   let copy: ReturnType<typeof copyOfConfig>
   try {
     copy = copyOfConfig(await (await ask(link, '/config')).text())
@@ -222,6 +222,13 @@ export async function migration(opts: CliOptions): Promise<void> {
   }
 }
 
+/** Ask before something is changed. `--yes` answers it. */
+export function confirmed(opts: CliOptions, question: string): boolean {
+  if (opts.yes) return true
+  if (!process.stdin.isTTY) throw new ConfigError('Add --yes to do it without being asked.')
+  return /^y(es)?$/i.test(prompt(`  ${question} [y/N]`)?.trim() ?? '')
+}
+
 /** `bunbase db push`: run the migrations the linked project does not have yet. */
 export async function dbPush(opts: CliOptions): Promise<void> {
   const link = linked(opts.dir)
@@ -237,10 +244,7 @@ export async function dbPush(opts: CliOptions): Promise<void> {
   say(`${opts.dryRun ? 'Would run' : 'To run'} on ${link.name} (${link.url}):`)
   for (const m of pending) say(`  ${m.name}`)
   if (opts.dryRun) return
-  if (!opts.yes) {
-    if (!process.stdin.isTTY) throw new ConfigError('Add --yes to run them without being asked.')
-    if (!/^y(es)?$/i.test(prompt('  Run them? [y/N]')?.trim() ?? '')) return say('Nothing was changed.')
-  }
+  if (!confirmed(opts, 'Run them?')) return say('Nothing was changed.')
   const { applied, failed } = (await (await ask(link, '/migrations', { migrations: pending })).json()) as PushResult
   for (const name of applied) say(`\u2713 ${name}`)
   if (failed) throw new ConfigError(`${failed.name} failed, and changed nothing: ${failed.error}`)

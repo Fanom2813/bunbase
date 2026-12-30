@@ -285,6 +285,15 @@ To work on a project that runs somewhere else, as with the Supabase CLI:
   migration list
              which migrations are here, and which the project ran
   db push    run the migrations it does not have yet (--dry-run only lists them, --yes does not ask)
+  config push
+             change the project's settings to those of supabase/config.toml. It shows what differs and
+             asks first (--dry-run only shows it, --yes does not ask)
+  config pull
+             bring the project's settings into supabase/config.toml, comments kept (--dry-run, --yes)
+  config diff
+             show what config push would change
+  config validate
+             check supabase/config.toml
   db pull, db diff --linked, gen types --linked and functions deploy work with it too
 
 Options:

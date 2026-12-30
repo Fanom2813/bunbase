@@ -7,7 +7,9 @@ import { snapshotSchema, snapshotToJson } from '../db/schema-diff.js'
 import { generateTypes } from '../gen-types.js'
 import { jsonResponse as json } from '../http.js'
 import type { BunbaseBackend } from '../index.js'
-import { BUNBASE_BUILD, type MigrationFile } from '../types.js'
+import { isConfigPush, type ConfigPush, type ConfigPushResult } from './config-sync.js'
+import { ConfigError } from './config-toml.js'
+import { BUNBASE_BUILD, STARTED, type MigrationFile } from '../types.js'
 
 export const REMOTE_PATH = '/bunbase/v1'
 
@@ -15,6 +17,8 @@ export interface RemoteProject {
   ref: string
   name: string
   version: string
+  /** another one after each start */
+  started?: string
 }
 export interface RemoteMigration {
   version: string
@@ -33,6 +37,9 @@ export interface RemoteOptions {
   mcp: (req: Request, url: URL) => Promise<Response>
   /** the project's settings as a config.toml */
   config: (db: BunbaseBackend['db']) => Promise<string>
+  templates: (db: BunbaseBackend['db']) => Promise<Record<string, string>>
+  /** compares settings with the project's, and with `apply` starts the project again with them */
+  push: (db: BunbaseBackend['db'], push: ConfigPush) => Promise<ConfigPushResult>
 }
 
 const isMigration = (m: any): m is MigrationFile => typeof m?.name === 'string' && /^\d+(_[^/\\\0]*)?$/.test(m.name) && typeof m.sql === 'string'
@@ -43,9 +50,16 @@ export function remoteAccess(opts: RemoteOptions): (req: Request, url: URL) => P
     const schema = url.searchParams.get('schema') ?? 'public'
     switch (`${req.method} ${url.pathname.slice(REMOTE_PATH.length)}`) {
       case 'GET /project':
-        return json(200, { ...opts.project, version: BUNBASE_BUILD } satisfies RemoteProject)
+        return json(200, { ...opts.project, version: BUNBASE_BUILD, started: STARTED } satisfies RemoteProject)
       case 'GET /config':
         return new Response(await opts.config(db), { headers: { 'content-type': 'text/plain; charset=utf-8' } })
+      case 'GET /config/templates':
+        return json(200, await opts.templates(db))
+      case 'POST /config': {
+        const push = await req.json().catch(() => null)
+        if (!isConfigPush(push)) return json(400, { message: 'These are not settings that a project takes from elsewhere.' })
+        return json(200, await opts.push(db, push))
+      }
       case 'GET /migrations':
         return json(200, (await db.query<RemoteMigration>('select version, name, statements from supabase_migrations.schema_migrations order by version')).rows)
       case 'POST /migrations': {
@@ -78,6 +92,6 @@ export function remoteAccess(opts: RemoteOptions): (req: Request, url: URL) => P
     const backend = opts.backend()
     if (!backend) return json(503, { message: 'The project is starting.' })
     if (backend.db.engine.minimalBootstrap) return json(501, { message: 'The memory engine does not have this: use native or wasm.' })
-    return route(req, url, backend).catch((e: Error) => json(500, { message: e.message }))
+    return route(req, url, backend).catch((e: Error) => json(e instanceof ConfigError ? 400 : 500, { message: e.message }))
   }
 }

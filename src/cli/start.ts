@@ -7,7 +7,8 @@ import { ConfigError } from '../node/config-toml.js'
 import { checkDeployToken, deployReceiver } from '../node/deploy-functions.js'
 import { remoteAccess } from '../node/remote.js'
 import { FsStorageDriver } from '../node/fs-driver.js'
-import { describeConfig } from '../node/config-file.js'
+import { describeConfig, settingsNow } from '../node/config-file.js'
+import { beginWithPushedConfig, hasPushedConfig, keepPushedConfig, restoreStored, takeConfig, templatesOf } from '../node/config-sync.js'
 import { loadProjectConfig } from '../node/load-config.js'
 import { loadFunctionEnv, loadFunctions } from '../node/load-functions.js'
 import { importProject, RESTORE_FILE } from '../node/native/dump.js'
@@ -21,6 +22,7 @@ import { SplitStorageDriver } from '../storage/storage-places.js'
 import { PROJECT, StudioApi, type StudioApiOptions } from '../studio/api.js'
 import { isLoopback, startStudio, type RunningStudio } from '../studio/server.js'
 import { BUNBASE_VERSION, type BucketSeed } from '../types.js'
+import { startAgain } from './again.js'
 import { accessToken, databasePassword, makeAccessToken } from './access.js'
 import { resolveDataDir, storagePlaces, usesS3, type CliOptions } from './options.js'
 import { createOwnSecret } from './own-secret.js'
@@ -156,6 +158,8 @@ function prepareProduction(opts: CliOptions): void {
 /** Opens the project, does what the command asks, and for `start` serves until it is stopped. */
 export async function runProject(opts: CliOptions): Promise<void> {
   if (opts.prod && opts.command === 'start') prepareProduction(opts)
+  const before = opts.command === 'start' ? beginWithPushedConfig(opts.dir) : undefined
+  if (before?.restored) for (let i = 0; i < 100 && existsSync(join(opts.dir, '.bunbase', 'pgdata', 'postmaster.pid')); i++) await Bun.sleep(100) // the last start's
   const cfg = loadProjectConfig(opts.dir)
   // the variable wins over --db-pool (already put there), which wins over config.toml
   if (cfg.dbPoolSize) process.env.BUNBASE_DB_POOL_SIZE ||= String(cfg.dbPoolSize)
@@ -259,6 +263,9 @@ export async function runProject(opts: CliOptions): Promise<void> {
   let served: BunbaseBackend | undefined
   let studio: RunningStudio | null = null
   let ownApi: StudioApi | undefined
+  let reload: (() => Promise<void>) | undefined
+  const { ref } = managed ?? PROJECT
+  const settings = (db: BunbaseBackend['db']) => ({ dir: opts.dir, ref, cfg, db, authDefaults: { ...cfg.auth.settings, smsTwilio, smsTestOtp } })
 
   const backend = await createBackend({
     engine,
@@ -330,7 +337,24 @@ export async function runProject(opts: CliOptions): Promise<void> {
       token: () => accessToken(opts.dir),
       project: managed ?? { ref: PROJECT.ref, name: PROJECT.name },
       backend: () => served,
-      config: (db) => describeConfig({ dir: opts.dir, ref: (managed ?? PROJECT).ref, cfg, db, authDefaults: { ...cfg.auth.settings, smsTwilio, smsTestOtp } }),
+      config: (db) => describeConfig(settings(db)),
+      templates: async (db) => templatesOf(opts.dir, await settingsNow(settings(db))),
+      push: async (db, push) => {
+        if (!reload) throw new ConfigError('The project is starting. Try again in a moment.')
+        const again = reload
+        if (push.apply) reload = undefined // one at a time
+        let result
+        try {
+          result = await takeConfig(opts.dir, ref, await settingsNow(settings(db)), db, push)
+        } finally {
+          reload = again
+        }
+        if (push.apply && result.changes.length) {
+          reload = undefined
+          setTimeout(again, 200) // once this is answered
+        }
+        return result
+      },
       mcp: (req, url) => (studio?.api ?? (ownApi ??= new StudioApi(served!, studioOptions))).handle(req, new URL(`/api/mcp${url.search}`, url), apiExternalUrl),
     }),
     functionEnv,
@@ -445,13 +469,31 @@ ${
   // slow or unreachable registry delays nothing.
   void printUpdateNotice(BUNBASE_VERSION)
 
+  let closing: Promise<void> | undefined
+  const close = () =>
+    (closing ??= (async () => {
+      removeServerLock(opts.dir)
+      await studio?.close().catch(() => {})
+      await server.close().catch(() => {})
+      await backend.close().catch(() => {})
+    })())
+  let stopped = false
   const shutdown = async () => {
+    stopped = true
     console.log('\nshutting down…')
-    removeServerLock(opts.dir)
-    await studio?.close().catch(() => {})
-    await server.close().catch(() => {})
-    await backend.close().catch(() => {})
+    await close()
     process.exit(0)
+  }
+  reload = async () => {
+    console.log('\nstarting again with new settings…')
+    await close()
+    if (!stopped) startAgain({}, ['--port', String(port)])
+  }
+  // it serves, so the settings that were pushed last are fine
+  keepPushedConfig(opts.dir)
+  if (before?.restored && before.auth) {
+    await restoreStored(backend.db, before.auth)
+    return reload()
   }
   // A hard exit (uncaught crash) would otherwise leave the marker behind; readers
   // check the pid so it is not fatal, but clearing it keeps things tidy.

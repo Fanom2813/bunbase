@@ -13,6 +13,7 @@ import { dirname, join } from 'node:path'
 import { sha256Hex } from '../crypto.js'
 import { CONNECT_MODULE, CONNECT_REPLACED } from './connect.js'
 import { HELP_REPLACED } from './help.js'
+import { REFRESH_MODULE, REFRESH_REPLACED } from './refresh.js'
 import { StudioPack, writePack } from './pack.js'
 import { LOADER_PARTS, loaderStyle, LOGO_LAYERS, LOGO_PNG, LOGO_SVG, LOGO_TOP, wordmark } from './logo.js'
 import { ORANGE, THEME } from './theme.js'
@@ -23,7 +24,7 @@ export const STUDIO_RELEASE = '2026.12.21-sha-0ceff90'
 const LAYER = 'sha256:86bb55d9b64a528c47582ac08fa9a3e255fb7b1925af56d443a9ebf27ceb4271'
 const PUBLIC_DIR = 'app/apps/studio/.output/public/'
 /** Raise when `customize` changes, so cached packs are rebuilt. */
-const REVISION = 13
+const REVISION = 14
 
 const PACK_NAME = `studio-${STUDIO_RELEASE}-${REVISION}.pack`
 
@@ -88,6 +89,7 @@ const REPLACED: { in: RegExp; from: RegExp; to: string }[] = [
   { in: /^assets\/index-.*\.css$/, from: /$(?![\s\S])/, to: THEME },
   ...CONNECT_REPLACED,
   ...HELP_REPLACED,
+  ...REFRESH_REPLACED,
 ]
 
 /** Pictures of Supabase's own logo, by what they become. The icon beside its client library stays: it stands for that library. */
@@ -165,6 +167,7 @@ async function customize(files: Map<string, Uint8Array>): Promise<void> {
   if (!files.has('_shell.html')) throw new Error(`Studio ${STUDIO_RELEASE}: no _shell.html`)
   rebrand(files)
   files.set('assets/bunbase-connect.js', Buffer.from(CONNECT_MODULE))
+  files.set('assets/bunbase-refresh.js', Buffer.from(REFRESH_MODULE))
   versionAssets(files)
   files.set('THIRD_PARTY_NOTICES.txt', await Bun.file(join(import.meta.dirname, '../../THIRD_PARTY_NOTICES.md')).bytes())
 }
