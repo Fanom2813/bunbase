@@ -23,7 +23,7 @@ export const STUDIO_RELEASE = '2026.12.21-sha-0ceff90'
 const LAYER = 'sha256:86bb55d9b64a528c47582ac08fa9a3e255fb7b1925af56d443a9ebf27ceb4271'
 const PUBLIC_DIR = 'app/apps/studio/.output/public/'
 /** Raise when `customize` changes, so cached packs are rebuilt. */
-const REVISION = 12
+const REVISION = 13
 
 const PACK_NAME = `studio-${STUDIO_RELEASE}-${REVISION}.pack`
 

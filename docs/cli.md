@@ -4,8 +4,7 @@ Link the folder of your app to a project, as with the Supabase CLI. The commands
 `supabase`. Studio shows them with your project's own address and token under **Connect > CLI**.
 
 ```
-bunbase init                              # makes supabase/, if there is none
-bunbase link https://api.example.com      # asks for the access token that Connect shows
+bunbase link https://api.example.com      # asks for the access token that Connect shows; makes supabase/, if there is none
 
 bunbase db pull                           # the project's schema, as migrations
 bunbase migration new add_todos           # an empty migration to write a change in

@@ -141,6 +141,7 @@ export async function link(opts: CliOptions): Promise<void> {
   rmSync(linkFile(opts.dir), { force: true }) // so that the mode below holds
   writeFileSync(linkFile(opts.dir), `${JSON.stringify({ url, ref: project.ref, name: project.name, token } satisfies Link, null, 2)}\n`, { mode: 0o600 })
   say(`Linked to ${project.name} at ${url}`)
+  if (!existsSync(configFile(opts.dir))) await init(opts)
   const [mine, theirs] = await both(opts.dir, { url, token })
   if (theirs.some((m) => !mine.some((l) => versionOf(l.name) === m.version))) say('It has migrations this folder does not have. Get them with: bunbase db pull')
 }
@@ -151,10 +152,12 @@ export async function unlink(opts: CliOptions): Promise<void> {
   say(`Not linked to ${link.name} any more. The project itself is unchanged.`)
 }
 
-/** `bunbase init`: the folder of a new project. */
+const configFile = (dir: string) => join(dir, 'supabase', 'config.toml')
+
+/** `bunbase init`: the folder of a new project, which `link` makes too. */
 export async function init(opts: CliOptions): Promise<void> {
   mkdirSync(migrationsDir(opts.dir), { recursive: true })
-  const config = join(opts.dir, 'supabase', 'config.toml')
+  const config = configFile(opts.dir)
   if (existsSync(config)) return say(`${config} is there already`)
   writeFileSync(config, `# Settings of this project, as the Supabase CLI has them.\nproject_id = ${JSON.stringify(basename(opts.dir))}\n`)
   makeOwnFolder(opts.dir)

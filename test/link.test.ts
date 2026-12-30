@@ -62,11 +62,17 @@ describe.skipIf(!nativeSupported(process))('a linked project', () => {
     expect((await bunbase(['db', 'push'])).err).toContain('not linked')
     expect(await bunbase(['link', url()], { BUNBASE_ACCESS_TOKEN: 'bbp_wrong' })).toMatchObject({ code: 1, err: expect.stringContaining('does not accept') })
     expect(existsSync(join(app, '.bunbase', 'link.json'))).toBe(false)
-    await bunbase(['init'])
+    const config = join(app, 'supabase', 'config.toml')
+    expect(existsSync(config)).toBe(false)
     const done = await bunbase(['link', url()], { BUNBASE_ACCESS_TOKEN: token })
     expect(done).toMatchObject({ code: 0, err: expect.stringContaining('db pull') })
     expect(statSync(join(app, '.bunbase', 'link.json')).mode & 0o777).toBe(0o600)
     expect(readFileSync(join(app, '.bunbase', '.gitignore'), 'utf8')).toBe('*\n')
+    // makes the config that a folder does not have, and leaves one that is there
+    expect(readFileSync(config, 'utf8')).toContain('project_id')
+    writeFileSync(config, 'project_id = "mine"\n')
+    expect((await bunbase(['link', url()], { BUNBASE_ACCESS_TOKEN: token })).code).toBe(0)
+    expect(readFileSync(config, 'utf8')).toBe('project_id = "mine"\n')
   }, 30_000)
 
   it('pulls the history and what was made by hand, once', async () => {
@@ -177,7 +183,7 @@ it('gives a server that turned bad no way onto this computer', async () => {
     expect((await run('link', `http://127.0.0.1:${bad.port}`)).code).toBe(0)
     migrations = [{ version: '../../../escaped', name: 'x', statements: ['select 1'] }]
     expect(await run('db', 'pull')).toMatchObject({ code: 1, err: expect.stringContaining('not a number') })
-    expect(existsSync(join(dir, 'supabase'))).toBe(false)
+    expect(readdirSync(join(dir, 'supabase', 'migrations'))).toEqual([])
     // even in a project that uses the native engine
     migrations = [{ version: '20260101000000', name: '../x', statements: [`create table t (a text); copy t from program 'touch ${ran}; echo 1'`] }]
     expect(await run('db', 'pull')).toMatchObject({ code: 1, err: expect.stringContaining('could not be rebuilt here') })

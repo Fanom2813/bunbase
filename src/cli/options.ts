@@ -246,7 +246,7 @@ Usage: bunbase [command] [options]
              domains. They are kept in ~/.bunbase (BUNBASE_HOME). Takes --port (54320) and --host.
 
 Commands, for one project in a folder of its own:
-  init       make the supabase/ folder of a project
+  init       make the supabase/ folder of a project (link does so too)
   start      start the server
   migrate    apply pending supabase/migrations/*.sql and exit
   status     list applied migrations

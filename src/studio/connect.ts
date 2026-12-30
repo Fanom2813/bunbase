@@ -56,7 +56,7 @@ export function Tunnel() {
   ] });
 }
 
-export const Link = ({ projectKeys }) => jsx(Code, { value: "bunbase init\nbunbase link " + (projectKeys.apiUrl ?? location.origin) });
+export const Link = ({ projectKeys }) => jsx(Code, { value: "bunbase link " + (projectKeys.apiUrl ?? location.origin) });
 export function Token() {
   const data = useConnection();
   return jsx(Stack, { children: [
@@ -92,7 +92,7 @@ export const prompt = ({ project: p }) => [
   "Do the following:",
   "1. Look at my workspace, and ask me only what it does not tell you: what I want to build, and with which framework if there is no app yet.",
   "2. Check that the bunbase command is there (bunbase --version). If not, install it from https://github.com/Fanom2813/bunbase as its README says. Do not use the npm package called bunbase: it is something else.",
-  "3. Run bunbase init if there is no supabase/ folder. Then ask me to run this in my own terminal, as it may ask for my access token: bunbase link " + (p.apiUrl ?? "<address>"),
+  "3. Ask me to run this in my own terminal, as it may ask for my access token. It makes the supabase/ folder if there is none: bunbase link " + (p.apiUrl ?? "<address>"),
   "4. Run bunbase db pull, so that the project's schema is in supabase/migrations.",
   "5. Connect my app with the client library for its framework. Put the values above into my env file under the names the framework expects, and make sure git ignores that file.",
   "6. Check the connection by reading a row from my app. Tell me what you changed, and how to run the app.",
