@@ -6,7 +6,7 @@ import { ORG, PROJECT } from '../studio/api.js'
 import { openStudio } from '../studio/release.js'
 import type { StudioPack } from '../studio/pack.js'
 import { isCrossOrigin, isLoopback, SECURITY, studioPages } from '../studio/server.js'
-import { enterPage, newPage, projectPage, projectsPage, serverPage, type Notice, type ProjectView } from './pages.js'
+import { enterPage, newPage, projectPage, projectsPage, restartPage, serverPage, type Notice, type ProjectView } from './pages.js'
 import { hostName, isLocalName, ManagerError, type Project, type Projects } from './projects.js'
 import { checkAddress, type Proxy, type Site } from './proxy.js'
 
@@ -31,6 +31,16 @@ export interface ManagerOptions {
   proxy: Proxy
   log?: (m: string) => void
   pages?: () => Promise<StudioPack>
+  /** The program this runs in, if it can start itself again. */
+  program?: Program
+}
+
+export interface Program {
+  version: string
+  /** the version a restart leads to, which an update may have changed; undefined when it does not start */
+  installed(): Promise<string | undefined>
+  /** closes everything, and starts again at the same port */
+  restart(): void
 }
 
 export interface RunningManager {
@@ -150,7 +160,7 @@ export function startManager(opts: ManagerOptions): RunningManager {
     if (url.pathname === '/new') return html(newPage(css))
     if (url.pathname === '/server') {
       await connect()
-      return html(serverPage(settings, proxy.status, css, notice()))
+      return html(serverPage(settings, proxy.status, css, notice(), opts.program && { version: opts.program.version, installed: await opts.program.installed() }))
     }
     if (url.pathname === '/manager/states') return new Response(states(), { headers: { 'cache-control': 'no-store' } })
     const p = projects.get(/^\/projects\/([^/]+)$/.exec(url.pathname)?.[1] ?? '')
@@ -342,6 +352,12 @@ export function startManager(opts: ManagerOptions): RunningManager {
     }
     if (post) {
       try {
+        if (path === '/server/restart' && opts.program) {
+          if (!(await opts.program.installed())) throw new ManagerError('The installed Bunbase does not start, so this one keeps running. Install it again.')
+          // after this answer has left
+          setTimeout(opts.program.restart, 300)
+          return html(restartPage(css))
+        }
         const { to, say, headers } = await act(path, form, from)
         const extra = headers?.(req) ?? {}
         const key = /=([^;]+)/.exec(extra['set-cookie'] ?? '')?.[1] ?? cookie(req) ?? ''

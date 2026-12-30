@@ -15,6 +15,7 @@ needs the link that `bunbase` prints: run it again to see the link once more. Th
 - **Pause**, on the project's card or in its settings, stops a project and frees the memory it uses. Its data stays; its API and scheduled jobs stop until you resume it.
 - **Everything is in `~/.bunbase`** (another place: `BUNBASE_HOME`). Back it up. A project is a normal project folder, in
   `~/.bunbase/projects/<name>`, so the other commands work there: `bunbase migrate --dir ~/.bunbase/projects/shop`.
+- **Restart Bunbase**, in *Server settings*, starts it and its projects again. Press it after an update: that page says when a new version is installed.
 - **Use it for projects of your own.** They run as the same system user, so the edge functions of one could read the files of another.
 - **One project in a folder of its own** still runs with `bunbase start`, without the manager.
 

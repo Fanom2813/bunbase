@@ -235,3 +235,32 @@ describe('manager', () => {
     expect(existsSync(projects.dir('my-shop'))).toBe(true)
   })
 })
+
+it('restarts itself from the browser: the same process, port and login', { timeout: 60_000 }, async () => {
+  const home = mkdtempSync(join(tmpdir(), 'tb-restart-'))
+  const proc = Bun.spawn([process.execPath, CLI, '--port', '0'], { env: { ...process.env, CI: '1', BUNBASE_HOME: home }, stdout: 'pipe', stderr: 'inherit' })
+  let out = ''
+  void (async () => {
+    for await (const part of proc.stdout) out += Buffer.from(part).toString()
+  })()
+  const starts = async (n: number) => {
+    for (let i = 0; i < 200 && out.split('Open: ').length <= n; i++) await Bun.sleep(100)
+    return out.split('Open: ')[n]?.split('\n')[0]
+  }
+  try {
+    const setup = new URL((await starts(1))!)
+    const post = (path: string, form: Record<string, string>, cookie = '') =>
+      fetch(new URL(path, setup), { method: 'POST', body: new URLSearchParams(form), headers: { cookie, origin: setup.origin }, redirect: 'manual' })
+    expect((await post('/server/restart', {})).headers.get('location')).not.toBe('/')
+    const cookie = (await post('/setup', { token: setup.searchParams.get('token')!, password: 'long-enough', again: 'long-enough' })).headers.get('set-cookie')!.split(';')[0]
+    expect(await (await fetch(new URL('/server', setup), { headers: { cookie } })).text()).toContain('Restart Bunbase')
+    expect(await (await post('/server/restart', {}, cookie)).text()).toContain('Restarting Bunbase')
+    expect(await starts(2)).toBe(setup.origin)
+    expect((await fetch(new URL('/server', setup), { headers: { cookie }, redirect: 'manual' })).status).toBe(200)
+    expect(proc.exitCode).toBeNull()
+  } finally {
+    proc.kill('SIGTERM')
+    expect(await proc.exited).toBe(0)
+    rmSync(home, { recursive: true, force: true })
+  }
+})

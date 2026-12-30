@@ -183,7 +183,25 @@ ${section('Delete', 'Deletes the database, users and files for good. There is no
   )
 }
 
-export function serverPage(s: { baseDomain: string; managerDomain?: string }, proxy: ProxyStatus, css?: string, notice?: Notice): string {
+const newer = ({ version, installed }: { version: string; installed?: string }): string =>
+  !installed
+    ? `This is version ${esc(version)}. The one installed since does not start.`
+    : installed === version
+      ? `This is version ${esc(version)}.`
+      : `Version ${esc(installed)} is installed. Restart to use it: this is still ${esc(version)}.`
+
+/** Shown while Bunbase restarts. It leads back once that answers. */
+export function restartPage(css?: string): string {
+  return frame(
+    'Restarting',
+    `<h1>Restarting Bunbase…</h1><p class="lead" id="wait" role="status">This page goes on by itself in a few seconds.</p>
+<script>{let n=0;const look=async()=>{try{if((await fetch('/health',{cache:'no-store',signal:AbortSignal.timeout(3000)})).ok)return location.replace('/')}catch{}if(++n===60)document.getElementById('wait').textContent='It takes longer than usual. The terminal where Bunbase runs says why.';setTimeout(look,500)};setTimeout(look,1000)}</script>`,
+    css,
+    true
+  )
+}
+
+export function serverPage(s: { baseDomain: string; managerDomain?: string }, proxy: ProxyStatus, css?: string, notice?: Notice, program?: { version: string; installed?: string }): string {
   const name = proxy.kind === 'caddy' ? 'Caddy' : 'nginx'
   const look = `<form method="post" action="/server/proxy"><button class="btn" data-busy="Looking…">Look again</button></form>`
   const status = proxy.error
@@ -215,7 +233,8 @@ ${section(
     `<button class="btn go" data-busy="Saving…">Save</button>${s.managerDomain ? '<button class="btn" formaction="/server/check" formnovalidate data-busy="Checking…">Check HTTPS</button>' : ''}`
   )
 )}
-${section('Password', 'A new password signs out every other browser.', formCard('/server/password', [password('current', 'Current password', 'current-password'), password('password', 'New password', 'new-password', 'At least 8 characters.')], '<button class="btn go" data-busy="Saving…">Change password</button>'))}`,
+${section('Password', 'A new password signs out every other browser.', formCard('/server/password', [password('current', 'Current password', 'current-password'), password('password', 'New password', 'new-password', 'At least 8 characters.')], '<button class="btn go" data-busy="Saving…">Change password</button>'))}
+${program ? section('Restart', 'Projects are offline for a few seconds. Paused ones stay paused.', `<div class="panel">${parts(between(newer(program), `<form method="post" action="/server/restart"><button class="btn${program.installed && program.installed !== program.version ? ' go' : ''}" data-busy="Restarting…">Restart Bunbase</button></form>`))}</div>`) : ''}`,
     css,
     true
   )

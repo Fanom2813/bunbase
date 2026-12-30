@@ -1,5 +1,5 @@
 /** `bunbase` alone: the manager of all projects on this server, in the browser. */
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { defaultEngine } from '../default-engine.js'
 import { Projects, managerHome } from '../manager/projects.js'
@@ -14,6 +14,33 @@ import type { CliOptions } from './options.js'
 import { printUpdateNotice } from './update-notice.js'
 
 const DEFAULT_PORT = 54320
+/** Tells the program that takes our place which port we had. */
+const RESTARTED = 'BUNBASE_RESTARTED'
+
+/** The program file as it is now: an update puts another one in its place while this one runs. */
+const PROGRAM = process.execPath
+const fileNow = (): string => {
+  const s = statSync(PROGRAM, { throwIfNoEntry: false })
+  return s ? `${s.ino} ${s.mtimeMs}` : ''
+}
+
+/** The version a restart would lead to, or undefined when that program does not start. */
+function installedVersion(): () => Promise<string | undefined> {
+  let known = fileNow()
+  let version: Promise<string | undefined> = Promise.resolve(BUNBASE_BUILD)
+  return () => {
+    const now = fileNow()
+    if (now !== known) {
+      known = now
+      version = (async () => {
+        const run = Bun.spawn([PROGRAM, '--version'], { stdin: 'ignore', stderr: 'ignore', timeout: 15_000 })
+        const text = (await new Response(run.stdout).text()).trim()
+        return (await run.exited) === 0 && /^\d+\.\d+\.\d+\S*$/.test(text) ? text : undefined
+      })().catch(() => undefined)
+    }
+    return version
+  }
+}
 
 /** @param page a file that leads to `url`, for one with a token: other users can read the arguments of a program */
 function openBrowser(url: string, page?: string): void {
@@ -47,30 +74,39 @@ export async function manage(opts: CliOptions): Promise<void> {
     console.log(`\n  Bunbase is running already: ${other}\n`)
     return openBrowser(other, join(home, 'setup.html'))
   }
-  const port = await findAvailablePort(opts.portIsDefault ? DEFAULT_PORT : opts.port, opts.host, opts.portIsDefault ? 20 : 1)
+  const before = Number(process.env[RESTARTED])
+  delete process.env[RESTARTED]
+  const port = await findAvailablePort(before || (opts.portIsDefault ? DEFAULT_PORT : opts.port), opts.host, opts.portIsDefault ? 20 : 1)
   if (port === null) throw new ConfigError(`port ${opts.port} is in use: choose another with --port <n>`)
 
   const proxy = new Proxy({ home, log })
-  const manager = startManager({ port, host: opts.host, projects, proxy, log })
+  const program = { version: BUNBASE_BUILD, installed: installedVersion(), restart: () => void stop(true) }
+  const manager = startManager({ port, host: opts.host, projects, proxy, log, program })
   const first = !projects.settings.password
   // (with a password set, the link for the first one leads to the login)
   writeFileSync(lock, first ? manager.setupUrl : manager.url, { mode: 0o600 })
   console.log(`\n  bunbase ${BUNBASE_BUILD}\n\n    Open: ${first ? manager.setupUrl : manager.url}\n    Data: ${home}\n`)
   if (first && isNetworkExposed(opts.host)) console.log("    From another computer, put this server's address in place of localhost.\n")
-  openBrowser(first ? manager.setupUrl : manager.url, join(home, 'setup.html'))
+  if (!before) openBrowser(first ? manager.setupUrl : manager.url, join(home, 'setup.html'))
 
   let stopping = false
-  const stop = async () => {
+  let again = false
+  const stop = async (restart: boolean) => {
+    // (Ctrl+C during a restart means to stop)
+    again = restart
     if (stopping) return
     stopping = true
-    console.log('\n  stopping the projects…')
+    console.log(`\n  ${restart ? 'restarting' : 'stopping the projects'}…`)
     await manager.close()
     rmSync(lock, { force: true })
     rmSync(join(home, 'setup.html'), { force: true })
-    process.exit(0)
+    if (!again) process.exit(0)
+    // The same process goes on as the new program, so a terminal or systemd that watches it notices nothing.
+    const args = process.argv.slice(process.env.BUNBASE_SINGLE_BINARY ? 2 : 1)
+    process.execve!(PROGRAM, [PROGRAM, ...args], { ...process.env, [RESTARTED]: String(manager.port) } as Record<string, string>)
   }
-  process.on('SIGINT', stop)
-  process.on('SIGTERM', stop)
+  process.on('SIGINT', () => void stop(false))
+  process.on('SIGTERM', () => void stop(false))
 
   if (projects.settings.ownCaddy) await proxy.startCaddy().catch((e: Error) => log(e.message))
   projects.startAll()
