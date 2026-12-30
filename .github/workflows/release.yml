@@ -13,12 +13,12 @@ jobs:
   ci:
     if: github.repository == 'Fanom2813/bunbase'
     uses: ./.github/workflows/ci.yml
-  release:
+  build:
     needs: ci
-    permissions:
-      contents: write
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 15
+    outputs:
+      checksums: ${{ steps.build.outputs.checksums }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -29,7 +29,58 @@ jobs:
       - name: The tag is the version in package.json
         run: test "$GITHUB_REF_NAME" = "v$(jq -r .version package.json)"
       - run: bun install --frozen-lockfile
-      - run: scripts/build-release.sh
+      - id: build
+        run: |
+          scripts/build-release.sh
+          { echo 'checksums<<END'; cat dist-bin/checksums.txt; echo END; } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: |
+            dist-bin/bunbase-linux-x64.tar.gz
+            dist-bin/bunbase.tgz
+            dist-bin/checksums.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+  # (apart from the others: it runs packages that bun.lock does not hold, so it must not be able to change what is published)
+  try:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: dist-bin
+      - run: scripts/try-release.sh
+  publish:
+    needs: [build, try]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: dist-bin
+      - name: The files are the ones that were built
+        env:
+          CHECKSUMS: ${{ needs.build.outputs.checksums }}
+        run: |
+          cd dist-bin
+          printf '%s\n' "$CHECKSUMS" > checksums.txt
+          sha256sum --strict -c checksums.txt
       - name: Publish, with what the changelog says about this version
         env:
           GH_TOKEN: ${{ github.token }}
