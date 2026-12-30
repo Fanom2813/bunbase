@@ -373,10 +373,10 @@ create table if not exists vault.secrets (
 );
 grant select, insert, update, delete on vault.secrets to service_role;
 
--- the encryption key, from the GUC set at boot (empty string if unset)
+-- the encryption key, from the GUC set at boot (empty string if unset); bunbase.vault_key is the server's own, for direct connections
 create or replace function vault._key() returns text
 language sql stable as $vault$
-  select coalesce(nullif(current_setting('app.settings.vault_key', true), ''), '')
+  select coalesce(nullif(current_setting('app.settings.vault_key', true), ''), nullif(current_setting('bunbase.vault_key', true), ''), '')
 $vault$;
 
 create or replace function vault._encrypt(plain text) returns text

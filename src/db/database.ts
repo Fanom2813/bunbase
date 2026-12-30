@@ -369,6 +369,17 @@ export class Database {
       if (opts?.vaultKey) {
         if (engine.setSessionDefaults) await engine.setSessionDefaults({ 'app.settings.vault_key': opts.vaultKey })
         else await engine.query(`select set_config('app.settings.vault_key', $1, false)`, [opts.vaultKey])
+        // Where this process runs the server: the server itself holds the key, in its own private config file in the data
+        // directory (never in a table or a dump), as Supabase keeps its Vault key in a file on the database host. So a client
+        // that connects straight to Postgres, such as psql, can use Vault too.
+        if (engine.onLog) {
+          try {
+            await engine.exec(`alter system set bunbase.vault_key = '${opts.vaultKey.replaceAll("'", "''")}'`)
+            await engine.query('select pg_reload_conf()')
+          } catch {
+            // only the connections of this program have it then
+          }
+        }
       }
       // Seed snapshot bookkeeping is advisory: it must never stop a database from opening.
       await initSnapshot(engine).catch((e) => console.warn(`  seed snapshot: ${(e as Error)?.message ?? e}`))
