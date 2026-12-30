@@ -38,6 +38,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test:watch": "bun test --watch",
     "build:binary": "bun run build:studio && bun build --compile --compile-autoload-package-json --env=disable --bytecode --format=esm src/cli.ts dist/studio/studio.pack --loader .pack:file --external @electric-sql/pglite --external @electric-sql/pglite-pgvector --external pg-mem --outfile dist-bin/bunbase --define 'process.env.BUNBASE_SINGLE_BINARY=\"1\"' --define \"process.env.BUNBASE_BUILD='$(sh scripts/build-number.sh)'\"",
+    "update:local": "sh scripts/update-local.sh",
     "release": "commit-and-tag-version",
     "prepublishOnly": "bun run build && bun run test"
   },
