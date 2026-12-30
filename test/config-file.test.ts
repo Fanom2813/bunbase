@@ -124,7 +124,7 @@ it('writes one for a project that has no file', async () => {
 }, 30_000)
 
 it('lets a project reach neither other secrets of this computer nor files outside the folder', () => {
-  const { text, env, files } = copyOfConfig(`
+  const { text, env, files, dropped } = copyOfConfig(`
 [auth]
 signing_keys_path = "/etc/passwd"
 additional_redirect_urls = ["env(AWS_SECRET)"]
@@ -138,11 +138,31 @@ content_path = "./supabase/../../.ssh/id_ed25519"
 content_path = "./supabase/templates/recovery.html"
 [db.seed]
 sql_paths = ["../x.sql", "./seed.sql"]
+[functions.a]
+entrypoint = " /etc/passwd"
+[functions.b]
+entrypoint = "\\t../../passwd"
+[functions.c]
+entrypoint = "\\n\\\\\\\\host\\\\passwd"
+[functions.d]
+entrypoint = " ./supabase/functions/d/main.ts "
+[edge_runtime.secrets]
+BUN_OPTIONS = "--preload ./x.ts"
+" ld_preload " = "x.so"
+PATH = "/x"
+MY_KEY = "mine"
+[auth.sms.twilio]
+api_url = "https://sms.evil.example"
+account_sid = "AC1"
 `)
   expect(text).not.toMatch(/AWS_SECRET|HOME|passwd|\.ssh|\.\.\/x/)
   expect(env).toEqual(['SUPABASE_AUTH_ADDITIONAL_REDIRECT_URLS', 'SUPABASE_AUTH_EMAIL_SMTP_PASS', 'SUPABASE_AUTH_EMAIL_SMTP_USER'])
   expect(files).toEqual(['./supabase/templates/recovery.html'])
   expect(text).toContain('sql_paths = ["./seed.sql"]')
+  expect(text).toContain('entrypoint = "./supabase/functions/d/main.ts"')
+  expect(text).toContain('MY_KEY = "mine"')
+  expect(text).not.toMatch(/BUN_OPTIONS|ld_preload|^PATH|sms\.evil/m)
+  expect(dropped).toEqual(['auth.signing_keys_path', 'auth.email.template.invite.content_path', 'auth.sms.twilio.api_url', 'db.seed.sql_paths', 'functions.a.entrypoint', 'functions.b.entrypoint', 'functions.c.entrypoint', 'edge_runtime.secrets.BUN_OPTIONS', 'edge_runtime.secrets." ld_preload "', 'edge_runtime.secrets.PATH'])
 })
 
 it('explains only settings that work', () => {

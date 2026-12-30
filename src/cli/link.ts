@@ -174,6 +174,7 @@ async function writeConfig(opts: CliOptions, link: Pick<Link, 'url' | 'token'>):
   writeFileSync(path, copy.text)
   say(`Wrote ${path}, with the project's settings`)
   if (copy.env.length) say(`Secrets are not in it. To run it here, set: ${copy.env.join(', ')}`)
+  if (copy.dropped.length) say(`Left out, as another computer should not decide it here: ${copy.dropped.join(', ')}`)
   const missing = copy.files.filter((f) => !existsSync(join(opts.dir, f)))
   if (missing.length) say(`It names files that are not here: ${missing.map((f) => JSON.stringify(f)).join(', ')}`)
 }

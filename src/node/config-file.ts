@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { loadAuthSettings, withProjectDefaults, type AuthSettings } from '../auth/settings.js'
 import type { Database } from '../db/database.js'
+import { steersRuntime } from '../functions/process.js'
 import { CONFIG_TEMPLATE } from './config-template.js'
 import type { ProjectConfig } from './load-config.js'
 
@@ -172,21 +173,30 @@ function keepRef(root: Table, path: string, key: string): string | undefined {
 /** Settings that name files, from the folder of the project. */
 const FILE_KEYS = ['content_path', 'signing_keys_path', 'entrypoint', 'import_map', 'static_files', 'sql_paths']
 
+/** Inside the folder: a relative path that never goes up. (`f` is trimmed, as the values are when they are read.) */
+const isInside = (f: string) => f !== '' && !isAbsolute(f) && !/^[\\/~]|^[a-z]:|(^|[\\/])\.\.([\\/]|$)|^env\(/i.test(f)
+
 /**
  * A project's config, made safe to use on another computer, as nobody has read it yet. Every environment variable it asks for gets
  * the name of its own setting: otherwise a project could name any secret of this computer, beside a server of its own to send it
- * to. And its files are inside the folder. `env` and `files` are what it needs that is not in it.
+ * to. Its files are inside the folder. `env` and `files` are what it needs that is not in it, `dropped` what was left out:
+ * files elsewhere, what changes how functions are run, and the address that this computer's own Twilio account would be used at.
  */
-export function copyOfConfig(toml: string): { text: string; env: string[]; files: string[] } {
+export function copyOfConfig(toml: string): { text: string; env: string[]; files: string[]; dropped: string[] } {
   const env = new Set<string>()
   const files = new Set<string>()
+  const dropped: string[] = []
   const walk = (t: Table, path: string[] = []): Table => {
     const out: Table = {}
     for (const [k, v] of Object.entries(t)) {
       const at = [...path, k]
+      const name = at.map(tomlKey).join('.')
       if (isTable(v)) out[k] = walk(v, at)
+      else if (name === 'auth.sms.twilio.api_url' || (path.join('.') === 'edge_runtime.secrets' && steersRuntime(k.trim()))) dropped.push(name)
       else if (FILE_KEYS.includes(k)) {
-        const inside = [v].flat().map(String).filter((f) => !isAbsolute(f) && !/(^|[\\/])\.\.([\\/]|$)|^[a-z]:|^env\(/i.test(f.trim()))
+        const all = [v].flat().map((f) => String(f).trim())
+        const inside = all.filter(isInside)
+        if (inside.length < all.length) dropped.push(name)
         for (const f of inside) if (k === 'content_path' || k === 'signing_keys_path') files.add(f)
         if (Array.isArray(v)) out[k] = inside
         else if (inside.length) out[k] = inside[0]
@@ -197,5 +207,5 @@ export function copyOfConfig(toml: string): { text: string; env: string[]; files
     }
     return out
   }
-  return { text: explainedConfig(walk(Bun.TOML.parse(toml) as Table)), env: [...env], files: [...files] }
+  return { text: explainedConfig(walk(Bun.TOML.parse(toml) as Table)), env: [...env], files: [...files], dropped }
 }
