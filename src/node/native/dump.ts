@@ -141,7 +141,8 @@ export async function dumpSql(dataDir: string, what: DumpWhat, schemas: string[]
       const state = what === 'data' ? ['--exclude-table=auth.config', '--exclude-table=auth.schema_migrations', '--exclude-table=storage.migrations'] : []
       await run(await pgTool('pg_dump'), [...conn, '-d', 'postgres', what === 'data' ? '--data-only' : '--schema-only', '--quote-all-identifiers', ...which, ...state, '-f', file])
     }
-    return (await Bun.file(file).text()).replace(/^\\(un)?restrict .*$\n?/gm, '')
+    // with its \restrict lines, which keep what is in the rows from giving psql commands
+    return await Bun.file(file).text()
   } finally {
     await engine.close()
     await rm(stage, { recursive: true, force: true })

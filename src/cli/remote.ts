@@ -66,8 +66,8 @@ export async function functionsDownload(opts: CliOptions, names: string[]): Prom
   for (const [path, body] of other) {
     mkdirSync(dirname(join(root, path)), { recursive: true })
     writeFileSync(join(root, path), body)
+    say(`Wrote supabase/functions/${path}`)
   }
-  say(`Wrote ${other.length} file(s) to ${root}`)
 }
 
 // ── secrets ────────────────────────────────────────────────────────────────

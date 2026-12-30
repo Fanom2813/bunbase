@@ -19,11 +19,11 @@ export interface RemoteSecret {
 }
 /** Files beside the functions that come with them. Not bunfig.toml, which can name programs to run. */
 export const BESIDE = ['package.json', 'bun.lock', 'tsconfig.json']
-/** A file of a function: down from its folder, through nothing hidden. */
+/** A file of a function: down from its folder, through nothing hidden, and none that tells Bun what else to run. */
 export const isFunctionFile = (path: string, name: string): boolean => {
   const parts = path.split('/')
   if (parts.length === 1) return BESIDE.includes(path)
-  return (parts[0] === name || /^_[\w-]*$/.test(parts[0])) && !parts.some((p) => !p || p.startsWith('.') || p === 'node_modules' || /[\\:\0]/.test(p))
+  return (parts[0] === name || /^_[\w-]*$/.test(parts[0])) && !parts.some((p) => !p || p.startsWith('.') || /^(node_modules|bunfig\.toml)$/i.test(p) || /[\\:\0]/.test(p))
 }
 
 const entryOf = (fn: FunctionFolder, name: string) => ['ts', 'tsx', 'js', 'jsx', 'mjs'].map((x) => join(fn.root, name, `index.${x}`)).find((f) => existsSync(f))
