@@ -23,6 +23,7 @@ import { PROJECT, StudioApi, type StudioApiOptions } from '../studio/api.js'
 import { isLoopback, startStudio, type RunningStudio } from '../studio/server.js'
 import { BUNBASE_VERSION, type BucketSeed } from '../types.js'
 import { startAgain } from './again.js'
+import { loadStoredSecrets, saveStoredSecrets } from '../functions/secret-store.js'
 import { projectVaultKey } from './vault-key.js'
 import { CONFIG_CHANGED_TEXT, configChanged, pendingMigrations, pendingMigrationsText, rememberConfig, watchForgotten } from './pending.js'
 import { accessToken, databasePassword, makeAccessToken } from './access.js'
@@ -204,7 +205,7 @@ export async function runProject(opts: CliOptions): Promise<void> {
   const project = await loadSupabaseProject(opts.dir, { enabled: cfg.seed.enabled, paths: cfg.seed.paths })
   const functions = await loadFunctions(opts.dir, cfg.functions)
   const deployToken = checkDeployToken(process.env.BUNBASE_DEPLOY_TOKEN)
-  let functionEnv = { ...cfg.functionSecrets, ...(await loadFunctionEnv(opts.dir)) }
+  let functionEnv = { ...cfg.functionSecrets, ...(await loadFunctionEnv(opts.dir)), ...loadStoredSecrets(opts.dir) }
   const webhooks = loadWebhooks(opts.dir)
   const dataDir = resolveDataDir(opts)
   // The native engine initializes its own cluster directory; only PGlite needs
@@ -297,6 +298,15 @@ export async function runProject(opts: CliOptions): Promise<void> {
     databaseUrl: opts.databaseUrl,
     databasePort,
     project: managed,
+    secrets: {
+      list: () => functionEnv,
+      // saved for good, then read again with the files' (so a restart finds it), and the functions that run start over with it
+      save: async (change) => {
+        saveStoredSecrets(opts.dir, change)
+        await readSecrets()
+        await functions.reload()
+      },
+    },
     connect: () => ({ token: makeAccessToken(opts.dir), database: databasePort ? { port: databasePort, password: databasePassword(opts.dir) } : undefined }),
   }
   // these exist once the project serves
@@ -309,7 +319,7 @@ export async function runProject(opts: CliOptions): Promise<void> {
   const { ref } = managed ?? PROJECT
   const readSecrets = async () => {
     const old = functionEnv
-    functionEnv = { ...cfg.functionSecrets, ...(await loadFunctionEnv(opts.dir)) }
+    functionEnv = { ...cfg.functionSecrets, ...(await loadFunctionEnv(opts.dir)), ...loadStoredSecrets(opts.dir) }
     served?.functions.setSecrets(functionEnv, old)
   }
   const api = () => studio?.api ?? (ownApi ??= new StudioApi(served!, studioOptions))

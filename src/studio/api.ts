@@ -12,6 +12,7 @@ import { generateTypes, type BunbaseBackend } from '../index.js'
 import { LINTS_SQL } from './lints-sql.js'
 import { StudioLogs } from './logs.js'
 import { aiFromEnv, chatMessages, complete as aiComplete, deltas as aiDeltas, schemaSummary, SYSTEM as aiSystem, uiStream } from './ai.js'
+import { steersRuntime } from '../functions/process.js'
 import { handleMcp } from './mcp.js'
 import { Snippets, StudioError } from './snippets.js'
 import { runReadOnly, runStudioSql, type StudioSqlResult } from './sql.js'
@@ -31,6 +32,11 @@ export interface StudioApiOptions {
   connect?: () => { token: string; database?: { port: number; password: string } }
   /** which one it is when a manager runs several */
   project?: { ref: string; name: string }
+  /** Edge function secrets: what they are now, and a way to save a change for good (Studio's Edge Functions > Secrets). */
+  secrets?: {
+    list: () => Record<string, string>
+    save: (change: { set?: Record<string, string>; remove?: string[] }) => Promise<void>
+  }
 }
 
 const NAME = 'Bunbase'
@@ -509,6 +515,32 @@ export class StudioApi {
       key('anon', this.backend.anonKey), key('service_role', this.backend.serviceRoleKey),
       opaque('publishable', this.backend.publishableKey), opaque('secret', this.backend.secretKey),
     ]
+    if (path === 'secrets' && this.opts.secrets) {
+      const store = this.opts.secrets
+      if (method === 'GET') {
+        return json(Object.entries(store.list()).sort(([a], [b]) => a.localeCompare(b)).map(([name, value]) => ({ name, value: new Bun.CryptoHasher('sha256').update(value).digest('hex') })))
+      }
+      const items = (await req.json().catch(() => null)) as unknown
+      if (!Array.isArray(items) || items.length === 0) return failure(400, 'A list is required')
+      if (method === 'POST') {
+        const set: Record<string, string> = {}
+        for (const it of items as { name?: unknown; value?: unknown }[]) {
+          const name = typeof it?.name === 'string' ? it.name : ''
+          if (!/^[A-Za-z_][A-Za-z0-9_]{0,255}$/.test(name)) return failure(400, `Invalid secret name "${name}": use letters, digits and underscores`)
+          if (name.startsWith('SUPABASE_')) return failure(400, 'Secret names cannot start with SUPABASE_ (those are set by Bunbase)')
+          if (steersRuntime(name)) return failure(400, `"${name}" changes how functions are run and can only be set on the server, in supabase/functions/.env`)
+          if (typeof it.value !== 'string') return failure(400, `The value of "${name}" must be a string`)
+          set[name] = it.value
+        }
+        await store.save({ set })
+        return json({}, 201)
+      }
+      if (method === 'DELETE') {
+        if (!items.every((n) => typeof n === 'string')) return failure(400, 'A list of names is required')
+        await store.save({ remove: items as string[] })
+        return json({})
+      }
+    }
     if ((m = path.match(/^api-keys\/([^/]+)$/)) && method === 'GET') {
       const found = keys.find((k) => k.id === m![1])
       return found ? json(found) : failure(404, 'API key not found')

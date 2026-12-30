@@ -33,6 +33,11 @@ Kept in memory and reset on restart: the last 1,000 requests, and the last 2,000
 - Hosted-platform pages: billing, branches, backups, read replicas.
 - Studio does not run on the `memory` (pg-mem) engine.
 
+## Secrets
+
+Edge Functions > Secrets saves values for functions, for good (restarts too), and shows only their digests. Vault (Integrations > Vault)
+works as on Supabase. See [functions.md](functions.md#environment).
+
 ## AI assistant (your own key)
 
 Works once you give it a model; nothing is sent anywhere before that. Studio sends the names of your tables and columns with

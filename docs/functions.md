@@ -36,6 +36,10 @@ A function sees only:
 
 Editing `.env` or the secrets restarts the functions that use them.
 
+Secrets saved in Studio (Edge Functions > Secrets, as on Supabase) are kept in `.bunbase/function-secrets.json` (owner-only) and win over
+`.env` and `[edge_runtime.secrets]`. Deleting one in Studio removes only that saved value; the one in `.env` is back. Names starting
+`SUPABASE_` are refused, as on Supabase.
+
 ## Deploy
 
 Deploy to a Bunbase server with `bunbase functions deploy [name ...] --url https://your-server`. The server must start
