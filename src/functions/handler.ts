@@ -189,6 +189,11 @@ export class FunctionsHandler {
     Object.assign(this.env, now)
   }
 
+  /** Take these names out of what the functions see. */
+  forget(names: string[]): void {
+    for (const name of names) delete this.env[name]
+  }
+
   /** Stop the processes of functions that have their own. */
   close(): void {
     this.functions.close?.()

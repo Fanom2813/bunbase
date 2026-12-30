@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
 import { createBackend, type BunbaseBackend } from '../src/index.js'
-import { loadStoredSecrets, saveStoredSecrets } from '../src/functions/secret-store.js'
+import { loadStoredSecrets, saveStoredSecrets, withStored } from '../src/functions/secret-store.js'
 import { StudioPack, writePack } from '../src/studio/pack.js'
 import { startStudio, type RunningStudio } from '../src/studio/server.js'
 import { testEngine } from './helpers.js'
@@ -24,8 +24,8 @@ beforeAll(async () => {
     secrets: {
       list: () => env,
       save: async (change) => {
-        env = { ...env, ...saveStoredSecrets(dir, change) }
-        for (const n of change.remove ?? []) delete env[n]
+        saveStoredSecrets(dir, change)
+        env = withStored(dir, { FROM_DOTENV: 'a' })
         reloads++
       },
     },
@@ -92,6 +92,26 @@ describe('secrets set and unset from the CLI (admin API) are kept like those of 
       expect(kept).toEqual([{ set: { NEW_ONE: 'v' } }, { remove: ['OLD'] }])
     } finally {
       await b.close()
+    }
+  })
+})
+
+describe('a deleted secret stays deleted', () => {
+  it('even when .env or config.toml still has it, until it is set again; the first form of the file still reads', () => {
+    const d = mkdtempSync(join(tmpdir(), 'ss-'))
+    try {
+      const files = { FROM_ENV: 'e', KEEP: 'k' }
+      expect(withStored(d, files)).toEqual(files)
+      saveStoredSecrets(d, { remove: ['FROM_ENV'] })
+      expect(withStored(d, files)).toEqual({ KEEP: 'k' })
+      saveStoredSecrets(d, { set: { OTHER: 'o' } })
+      expect(withStored(d, files)).toEqual({ KEEP: 'k', OTHER: 'o' })
+      saveStoredSecrets(d, { set: { FROM_ENV: 'again' } })
+      expect(withStored(d, files)).toEqual({ FROM_ENV: 'again', KEEP: 'k', OTHER: 'o' })
+      Bun.write(join(d, '.bunbase', 'function-secrets.json'), JSON.stringify({ OLD_FORM: 'x' }))
+      expect(loadStoredSecrets(d)).toEqual({ OLD_FORM: 'x' })
+    } finally {
+      rmSync(d, { recursive: true, force: true })
     }
   })
 })

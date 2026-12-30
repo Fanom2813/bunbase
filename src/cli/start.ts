@@ -23,7 +23,7 @@ import { PROJECT, StudioApi, type StudioApiOptions } from '../studio/api.js'
 import { isLoopback, startStudio, type RunningStudio } from '../studio/server.js'
 import { BUNBASE_VERSION, type BucketSeed } from '../types.js'
 import { startAgain } from './again.js'
-import { loadStoredSecrets, saveStoredSecrets } from '../functions/secret-store.js'
+import { saveStoredSecrets, withStored } from '../functions/secret-store.js'
 import { projectVaultKey } from './vault-key.js'
 import { CONFIG_CHANGED_TEXT, configChanged, pendingMigrations, pendingMigrationsText, rememberConfig, watchForgotten } from './pending.js'
 import { accessToken, databasePassword, makeAccessToken } from './access.js'
@@ -205,7 +205,8 @@ export async function runProject(opts: CliOptions): Promise<void> {
   const project = await loadSupabaseProject(opts.dir, { enabled: cfg.seed.enabled, paths: cfg.seed.paths })
   const functions = await loadFunctions(opts.dir, cfg.functions)
   const deployToken = checkDeployToken(process.env.BUNBASE_DEPLOY_TOKEN)
-  let functionEnv = { ...cfg.functionSecrets, ...(await loadFunctionEnv(opts.dir)), ...loadStoredSecrets(opts.dir) }
+  const readFunctionEnv = async () => withStored(opts.dir, { ...cfg.functionSecrets, ...(await loadFunctionEnv(opts.dir)) })
+  let functionEnv = await readFunctionEnv()
   const webhooks = loadWebhooks(opts.dir)
   const dataDir = resolveDataDir(opts)
   // The native engine initializes its own cluster directory; only PGlite needs
@@ -301,11 +302,7 @@ export async function runProject(opts: CliOptions): Promise<void> {
     secrets: {
       list: () => functionEnv,
       // saved for good, then read again with the files' (so a restart finds it), and the functions that run start over with it
-      save: async (change) => {
-        saveStoredSecrets(opts.dir, change)
-        await readSecrets()
-        await functions.reload()
-      },
+      save: applySecretChange,
     },
     connect: () => ({ token: makeAccessToken(opts.dir), database: databasePort ? { port: databasePort, password: databasePassword(opts.dir) } : undefined }),
   }
@@ -319,8 +316,16 @@ export async function runProject(opts: CliOptions): Promise<void> {
   const { ref } = managed ?? PROJECT
   const readSecrets = async () => {
     const old = functionEnv
-    functionEnv = { ...cfg.functionSecrets, ...(await loadFunctionEnv(opts.dir)), ...loadStoredSecrets(opts.dir) }
+    functionEnv = await readFunctionEnv()
     served?.functions.setSecrets(functionEnv, old)
+  }
+  /** Saves a change to the secrets for good, reads them all again, and starts the functions that run over with them. */
+  async function applySecretChange(change: { set?: Record<string, string>; remove?: string[] }): Promise<void> {
+    saveStoredSecrets(opts.dir, change)
+    await readSecrets()
+    // a name that was deleted is gone from what the functions see, whatever it was before
+    served?.functions.forget((change.remove ?? []).filter((name) => !(name in functionEnv)))
+    await functions.reload()
   }
   const api = () => studio?.api ?? (ownApi ??= new StudioApi(served!, studioOptions))
   const settings = (db: BunbaseBackend['db']) => ({ dir: opts.dir, ref, cfg, db, authDefaults: { ...cfg.auth.settings, smsTwilio, smsTestOtp } })
@@ -440,7 +445,7 @@ export async function runProject(opts: CliOptions): Promise<void> {
       mcp: (req, url) => api().handle(req, new URL(`/api/mcp${url.search}`, url), apiExternalUrl),
     }),
     functionEnv,
-    persistFunctionSecrets: (change) => void saveStoredSecrets(opts.dir, change),
+    persistFunctionSecrets: applySecretChange,
     webhooks,
     storageDriver,
     s3: s3SettingsFromEnv(cfg.storage.s3ProtocolEnabled),
