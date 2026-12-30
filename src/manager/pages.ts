@@ -104,13 +104,27 @@ const frame = (title: string, body: string, css?: string, narrow = false): strin
 
 const STATES: Record<State, string> = { running: 'Running', starting: 'Starting…', stopping: 'Stopping…', paused: 'Paused', failed: 'Not running' }
 
-const action = (ref: string, what: string, label: string, busy: string): string =>
-  `<form method="post" action="/projects/${ref}/${what}"><button class="btn" data-busy="${busy}">${label}</button></form>`
+const action = (ref: string, what: string, label: string, busy: string, about = ''): string =>
+  `<form method="post" action="/projects/${ref}/${what}"><button class="btn" data-busy="${busy}"${about && ` title="${esc(about)}" aria-label="${esc(`${label}: ${about}`)}"`}>${label}</button></form>`
+
+/** What can be done with a project in its state. While it starts, it can only be paused. */
+const actions = (p: ProjectView): string => {
+  const pause = action(p.ref, 'pause', 'Pause', 'Stopping…', `Stops ${p.name} and frees its memory. Its data stays.`)
+  const restart = (label: string) => action(p.ref, 'restart', label, 'Starting…', `Starts ${p.name} again.`)
+  const shown: Record<State, string> = {
+    running: restart('Restart') + pause,
+    failed: restart('Try again') + pause,
+    starting: pause,
+    stopping: '',
+    paused: action(p.ref, 'resume', 'Resume', 'Starting…', `Starts ${p.name}.`),
+  }
+  return `<div class="row">${shown[p.state]}</div>`
+}
 
 export function projectsPage(projects: ProjectView[], states: string, css?: string, notice?: Notice): string {
   const card = (p: ProjectView) => `<li class="project">
 <h2>${p.state === 'running' ? `<a href="/project/${p.ref}">${esc(p.name)}</a>` : esc(p.name)}</h2><a class="quiet" href="/projects/${p.ref}" aria-label="Settings of ${esc(p.name)}">Settings</a>
-<p class="address">${esc(p.url)}</p><div class="foot"><span class="state ${p.state}">${STATES[p.state]}</span>${p.state === 'paused' ? action(p.ref, 'resume', 'Resume', 'Starting…') : p.state === 'failed' ? action(p.ref, 'restart', 'Try again', 'Starting…') : ''}</div></li>`
+<p class="address">${esc(p.url)}</p><div class="foot"><span class="state ${p.state}">${STATES[p.state]}</span>${actions(p)}</div></li>`
   const list = projects.length
     ? `<ul class="projects">${projects.map(card).join('')}</ul>`
     : `<div class="empty">${LOGO_SVG}<h2>Create your first project</h2><p>Each project gets its own PostgreSQL database, users, files and API keys.</p><a class="btn go" href="/new">New project</a></div>`
