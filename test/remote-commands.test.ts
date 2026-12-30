@@ -140,6 +140,6 @@ describe.skipIf(!nativeSupported(process))('the other commands for a linked proj
 it('writes nothing outside the folder it was given', () => {
   expect(inside('/a', 'b/c')).toBe('/a/b/c')
   for (const name of ['../b', '/etc/x', 'b/../../c', '']) expect(() => inside('/a', name)).toThrow('outside')
-  expect(isFunctionFile('hello/lib/a.ts', 'hello')).toBe(true)
-  for (const f of ['hello/../../x', 'other/a.ts', 'hello/.env', 'bunfig.toml', 'hello/bunfig.toml', '_shared/x/BunFig.toml', 'hello/Node_Modules/x.js', '.env', 'hello\\..\\x', '_shared/../../x', 'hello//x']) expect(isFunctionFile(f, 'hello')).toBe(false)
+  for (const f of ['hello/lib/a.ts', 'hello/[id]/my file.test.tsx', '_shared/@x/a_b-c.json']) expect(isFunctionFile(f, 'hello')).toBe(true)
+  for (const f of ['hello/../../x', 'other/a.ts', 'hello/.env', 'bunfig.toml', 'hello/bunfig.toml', '_shared/x/BunFig.toml', 'hello/Node_Modules/x.js', 'hello/bun\ufb01g.toml', 'hello/node_module\u017f/x.js', 'hello/a\x1b[2J.ts', 'hello/a\n.ts', 'hello/bunfig.toml ', '.env', 'hello\\..\\x', '_shared/../../x', 'hello//x']) expect(isFunctionFile(f, 'hello')).toBe(false)
 })
