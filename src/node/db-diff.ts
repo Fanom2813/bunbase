@@ -9,7 +9,8 @@ import { mkdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createBackend, type BunbaseBackend } from '../index.js'
-import { snapshotSchema, diffSchemas } from '../db/schema-diff.js'
+import type { Database } from '../db/database.js'
+import { diffGrants, diffSchemas, snapshotSchema, type SchemaSnapshot } from '../db/schema-diff.js'
 import type { MigrationFile } from '../types.js'
 
 /** Inputs for {@link computeDbDiff}: how to reach the live db plus the migrations that define the shadow. */
@@ -28,6 +29,22 @@ export interface DbDiffOptions {
   schema?: string
   /** factory for the shadow engine (native mode); omit for wasm/in-memory shadow */
   makeShadowEngine?: () => Promise<import('../db/engine.js').DbEngine>
+}
+
+/**
+ * The DDL that gives `shadow` the schema `live`, tried on it: that also shows which rights new tables get by themselves,
+ * so that only the others are written down. `shadow` is changed.
+ */
+export async function ddlFor(shadow: Database, live: SchemaSnapshot, schema: string): Promise<string[]> {
+  const ddl = diffSchemas(await snapshotSchema(shadow, schema), live, schema)
+  try {
+    await shadow.engine.transaction(async (tx) => {
+      for (const statement of ddl) await tx.exec(statement)
+    })
+  } catch (e) {
+    throw new Error(`These changes cannot be written as one migration (${(e as Error).message}). The SQL that was tried:\n\n${ddl.join('\n\n')}`)
+  }
+  return [...ddl, ...diffGrants(await snapshotSchema(shadow, schema), live)]
 }
 
 /** Compute the DDL delta from the migrations-only shadow db to the current live schema. */
@@ -50,9 +67,7 @@ export async function computeDbDiff(opts: DbDiffOptions): Promise<string[]> {
   })
 
   try {
-    const shadowSnap = await snapshotSchema(shadow.db, schema)
-    const liveSnap = await snapshotSchema(live.db, schema)
-    return diffSchemas(shadowSnap, liveSnap, schema)
+    return await ddlFor(shadow.db, await snapshotSchema(live.db, schema), schema)
   } finally {
     await shadow.close()
     await live.close()
@@ -104,7 +119,7 @@ export async function pullSchema(opts: DbPullOptions): Promise<DbPullResult> {
     migrations: opts.migrations,
   })
   try {
-    const ddl = diffSchemas(await snapshotSchema(shadow.db, schema), await snapshotSchema(live.db, schema), schema)
+    const ddl = await ddlFor(shadow.db, await snapshotSchema(live.db, schema), schema)
     if (ddl.length === 0) return { ddl, version: null, path: null }
 
     const stamp = opts.stamp ?? new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)
