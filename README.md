@@ -102,7 +102,14 @@ To use a PostgreSQL server you already run: `--database-url postgres://user:pass
 
 ## On a server
 
-Each [release](https://github.com/Fanom2813/bunbase/releases) has two downloads for Linux. Take one:
+One command, as an ordinary user (it checks the download against the release's checksums):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Fanom2813/bunbase/main/install.sh | sh
+bunbase service install   # starts at boot, and again after a failure
+```
+
+Or by hand: each [release](https://github.com/Fanom2813/bunbase/releases) has two downloads for Linux. Take one:
 
 ```bash
 # 1. One program, compiled ahead of time. It needs nothing installed. For Intel and AMD servers.
