@@ -12,6 +12,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { sha256Hex } from '../crypto.js'
 import { CONNECT_MODULE, CONNECT_REPLACED } from './connect.js'
+import { HELP_REPLACED } from './help.js'
 import { StudioPack, writePack } from './pack.js'
 import { LOADER_PARTS, loaderStyle, LOGO_LAYERS, LOGO_PNG, LOGO_SVG, LOGO_TOP, wordmark } from './logo.js'
 import { ORANGE, THEME } from './theme.js'
@@ -22,7 +23,7 @@ export const STUDIO_RELEASE = '2026.12.21-sha-0ceff90'
 const LAYER = 'sha256:86bb55d9b64a528c47582ac08fa9a3e255fb7b1925af56d443a9ebf27ceb4271'
 const PUBLIC_DIR = 'app/apps/studio/.output/public/'
 /** Raise when `customize` changes, so cached packs are rebuilt. */
-const REVISION = 11
+const REVISION = 12
 
 const PACK_NAME = `studio-${STUDIO_RELEASE}-${REVISION}.pack`
 
@@ -86,6 +87,7 @@ const REPLACED: { in: RegExp; from: RegExp; to: string }[] = [
   { in: /^assets\/index-.*\.css$/, from: /#24b47e/g, to: 'var(--primary)' },
   { in: /^assets\/index-.*\.css$/, from: /$(?![\s\S])/, to: THEME },
   ...CONNECT_REPLACED,
+  ...HELP_REPLACED,
 ]
 
 /** Pictures of Supabase's own logo, by what they become. The icon beside its client library stays: it stands for that library. */
