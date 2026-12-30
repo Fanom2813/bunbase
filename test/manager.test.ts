@@ -45,7 +45,7 @@ describe('Caddy', () => {
   })
 })
 
-it("has no colors of its own: they are Studio's variables, with one green set in one place", () => {
+it("has no colors of its own: they are Studio's variables, with the brand's set in one place", () => {
   const { css, body } = /<style>(?<css>.*?)<\/style>(?<body>.*)/s.exec(projectsPage([], '[]', 'assets/index-x.css'))!.groups!
   expect(css.match(/#[0-9a-f]{3,8}\b|\brgb|\boklch\(|hsl\((?!var)/gi)).toBeNull()
   expect(body.replace(/<svg.*?<\/svg>/gs, '')).not.toMatch(/#[0-9a-f]{6}/i)

@@ -4,7 +4,7 @@
  * Studio (https://github.com/supabase/supabase, Copyright Supabase, Apache License
  * 2.0) is a static app plus a small server. Only the static app is taken, from the
  * official container image; `api.ts` does the server's work. Changes made here:
- * Bunbase's name, logo and green (theme.ts) in place of Supabase's, its license added, and files nothing uses left out.
+ * Bunbase's name, logo and orange (theme.ts) in place of Supabase's, its license added, and files nothing uses left out.
  */
 import { existsSync } from 'node:fs'
 import { mkdir, readdir, rename, rm } from 'node:fs/promises'
@@ -13,7 +13,7 @@ import { dirname, join } from 'node:path'
 import { sha256Hex } from '../crypto.js'
 import { StudioPack, writePack } from './pack.js'
 import { LOGO_LAYERS, LOGO_PNG, LOGO_SVG, LOGO_TOP, wordmark } from './logo.js'
-import { GREEN, THEME } from './theme.js'
+import { ORANGE, THEME } from './theme.js'
 
 /** The Studio release Bunbase ships. To move to a newer one, change all three together. */
 export const STUDIO_RELEASE = '2026.12.21-sha-0ceff90'
@@ -21,7 +21,7 @@ export const STUDIO_RELEASE = '2026.12.21-sha-0ceff90'
 const LAYER = 'sha256:86bb55d9b64a528c47582ac08fa9a3e255fb7b1925af56d443a9ebf27ceb4271'
 const PUBLIC_DIR = 'app/apps/studio/.output/public/'
 /** Raise when `customize` changes, so cached packs are rebuilt. */
-const REVISION = 7
+const REVISION = 9
 
 const PACK_NAME = `studio-${STUDIO_RELEASE}-${REVISION}.pack`
 
@@ -63,7 +63,9 @@ const REPLACED: { in: RegExp; from: RegExp; to: string }[] = [
   { in: /^assets\/exportNotebookToPdf/, from: /d:`M63\.7076[^`]*`,fill:`#3ECF8E`/g, to: `d:\`${LOGO_TOP}\`,fill:\`#ee8f32\`` },
   { in: /^assets\/exportNotebookToPdf/, from: /d:`M45\.317 2\.07103[^`]*`,fill:`#3ECF8E`/g, to: `d:\`${LOGO_LAYERS}\`,fill:\`#c9621f\`` },
   // Supabase's green, where it is not one of the stylesheet's variables
-  { in: /^assets\/.*\.js$/, from: /#3ECF8E/gi, to: GREEN },
+  // (a chart's second color is an orange already, so it gets another)
+  { in: /^assets\/Charts\..*\.js$/, from: /`#3ECF8E`,`#DA760B`/g, to: `\`${ORANGE}\`,\`#2a9d8f\`` },
+  { in: /^assets\/.*\.js$/, from: /#3ECF8E/gi, to: ORANGE },
   { in: /^assets\/index-.*\.css$/, from: /#24b47e/g, to: 'var(--primary)' },
   { in: /^assets\/index-.*\.css$/, from: /$(?![\s\S])/, to: THEME },
 ]
