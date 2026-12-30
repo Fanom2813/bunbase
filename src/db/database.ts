@@ -5,7 +5,7 @@
  * CDC pipeline. Everything above the engine (REST, auth, storage, realtime)
  * goes through this class.
  */
-import { chmodSync } from 'node:fs'
+import { renameSync, rmSync, writeFileSync } from 'node:fs'
 import { sha256Hex } from '../crypto.js'
 import { installAuth, minimalAuthSql } from '../auth/gotrue/install.js'
 import { BOOTSTRAP_SQL, MINIMAL_BOOTSTRAP_SQL } from './bootstrap.js'
@@ -376,8 +376,15 @@ export class Database {
           try {
             const dir = String((await engine.query<{ d: string }>(`select current_setting('data_directory') as d`)).rows[0].d)
             const file = `${dir.replace(/\/+$/, '')}/../bunbase_vault.key`
-            await Bun.write(file, opts.vaultKey)
-            chmodSync(file, 0o600)
+            // private from the first byte, and replacing what is there, even a link
+            const tmp = `${file}.${process.pid}.tmp`
+            try {
+              writeFileSync(tmp, opts.vaultKey, { mode: 0o600, flag: 'wx' })
+              renameSync(tmp, file)
+            } catch (e) {
+              rmSync(tmp, { force: true })
+              throw e
+            }
             inFile = true
           } catch {
             // the setting of this program's own connections is all there is then
