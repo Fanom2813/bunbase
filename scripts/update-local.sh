@@ -18,4 +18,4 @@ mv "$to/bunbase.new" "$to/bunbase"
 echo
 echo "Installed in $to/bunbase: $new (before: $before)"
 [ -z "$(git status --porcelain -- src package.json 2>/dev/null)" ] || echo 'It has changes that are not committed, which its version does not show.'
-if pgrep -f "^$to/bunbase|^bunbase( |\$)" > /dev/null; then echo 'A Bunbase is running from before: to use the new one, press Restart Bunbase in its Server settings.'; fi
+if pgrep -f "^$to/bunbase|^bunbase( |\$)" > /dev/null; then echo 'A Bunbase is running from before: it starts the new one by itself within a minute (projects are offline for a few seconds). To do it now, press Restart Bunbase in its Server settings.'; fi

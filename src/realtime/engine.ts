@@ -461,6 +461,8 @@ export class RealtimeEngine {
           channel.ctx = ctx
           channel.token = token
           channel.access = access
+          // the new token may read tables the first one could not: have their changes reported
+          for (const b of channel.bindings) await this.db.watchTables(ctx.role, b.schema, b.table).catch(() => 0)
           this.enterRooms(conn, channel)
           if (access && !access.has('w:presence')) this.untrack(channel)
           if (channel.presenceEnabled && access && !before?.has('r:presence') && access.has('r:presence')) this.sendPresenceState(conn, channel)
@@ -685,8 +687,11 @@ export class RealtimeEngine {
       if (binding.table === '*' || binding.schema === '*') throw new Error('select needs a schema and a table')
       binding.select = spec.select.map(String)
     }
+    // As Supabase: a join needs the table to be there, not the role to read it (a filter is checked against what it may read). What a
+    // subscriber may read is decided for each change, by the token it has then, so one that joins with the anon key and sends its
+    // own after still hears its rows. The trigger that reports a table's changes is only made for a role that can read it.
     const readable = await this.db.watchTables(role, binding.schema, binding.table)
-    if (readable === 0 && binding.table !== '*') throw new Error('The table is not there, or you may not read it')
+    if (readable === 0 && binding.table !== '*' && !(await this.db.tableExists(binding.schema, binding.table))) throw new Error('The table is not there')
   }
 
   /** Have the channel hear what it now may, and no more. */

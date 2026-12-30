@@ -1109,6 +1109,16 @@ export class Database {
     return rows.length
   }
 
+  /** Whether a table is there, whoever may read it. */
+  async tableExists(schema: string, table: string): Promise<boolean> {
+    const { rows } = await this.engine.query(
+      `select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
+       where c.relkind in ('r', 'p') and n.nspname = $1 and c.relname = $2`,
+      [schema, table]
+    )
+    return rows.length > 0
+  }
+
   /** LISTEN to a channel that bunbase.notify_large writes to. */
   async listenLarge(channel: string, cb: (payload: string) => void): Promise<() => void> {
     let id = ''

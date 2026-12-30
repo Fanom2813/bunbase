@@ -87,7 +87,8 @@ describe('database changes', () => {
   it('tells nothing of tables and columns the subscriber may not read', async () => {
     const hidden = await changes({ table: 'hidden' }, `insert into hidden values (1, 'top secret')`, 0)
     expect(hidden.got).toEqual([])
-    expect(hidden.system).toContain('you may not read it')
+    // as Supabase: the join takes a table that is there, and what may be read is decided for each change (here nothing)
+    expect(hidden.system).toContain('Subscribed to PostgreSQL')
 
     const { got } = await changes({ table: 'part' }, `insert into part values (1, 'open', 'top secret')`)
     expect(got.map((p) => p.new)).toEqual([{ id: 1, open: 'open' }])

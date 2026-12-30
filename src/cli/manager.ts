@@ -115,4 +115,21 @@ export async function manage(opts: CliOptions): Promise<void> {
     void ensurePostgres(undefined, undefined, log).catch((e: Error) => log(e.message))
   }
   void printUpdateNotice(BUNBASE_VERSION)
+
+  // A newer Bunbase put in place of this one (an update, `bun run update:local`) is taken up by itself, as Supabase's tools run what is
+  // installed: projects are offline for a few seconds, then run on it. Only one that starts, and has stayed the same for two looks, so
+  // that a copy still being written is not taken. BUNBASE_NO_AUTO_RESTART=1 leaves it to the Restart button.
+  if (!process.env.BUNBASE_NO_AUTO_RESTART) {
+    let seen: string | undefined
+    const watch = setInterval(async () => {
+      if (stopping) return
+      const next = await program.installed().catch(() => undefined)
+      if (!next || next === BUNBASE_BUILD) return void (seen = undefined)
+      if (seen !== next) return void (seen = next)
+      log(`bunbase ${next} is installed: starting it (this one is ${BUNBASE_BUILD})`)
+      clearInterval(watch)
+      void stop(true)
+    }, 20_000)
+    watch.unref()
+  }
 }

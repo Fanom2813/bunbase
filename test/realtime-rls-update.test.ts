@@ -111,4 +111,34 @@ describe('realtime RLS on updates in a custom schema', () => {
     expect(heard.a).toEqual([{ lat: 1 }])
     expect(heard.b).toEqual([])
   })
+
+  it('a table joined with the anon key is heard once the real token is sent, and a missing table is refused', async () => {
+    const c = mk(backend.anonKey)
+    const u = (await c.auth.signUp({ email: `late-${Date.now()}@x.com`, password: 'password123' })).data
+    const ws = new WebSocket(`${server.url.replace('http', 'ws')}/realtime/v1/websocket?apikey=${backend.anonKey}&vsn=1.0.0`)
+    const frames: any[] = []
+    ws.onmessage = (m) => frames.push(JSON.parse(String(m.data)))
+    await new Promise((r) => (ws.onopen = r))
+    const send = (topic: string, event: string, payload: object) => ws.send(JSON.stringify({ topic, event, payload, ref: String(frames.length + 1), join_ref: '1' }))
+    const join = (topic: string, table: string) =>
+      send(topic, 'phx_join', { config: { postgres_changes: [{ event: '*', schema: 'food', table }] }, access_token: backend.anonKey })
+    join('realtime:late', 'orders')
+    join('realtime:nothing', 'nope')
+    await wait(800)
+    // joined as anon: no refusal for a table that is there; one for a table that is not
+    const says = (topic: string) => frames.filter((f) => f.topic === topic && f.event === 'system').map((f) => f.payload.status)
+    expect(says('realtime:late')).toEqual(['ok'])
+    expect(says('realtime:nothing')).toEqual(['error'])
+    send('realtime:late', 'access_token', { access_token: signed(u.user!.id) })
+    await wait(500)
+    const admin = mk(backend.serviceRoleKey).schema('food')
+    const o = (await admin.from('orders').insert({ customer_id: u.user!.id }).select().single()).data!
+    await admin.from('orders').update({ state: 'late' }).eq('id', o.id)
+    await wait(1500)
+    const changes = frames.filter((f) => f.topic === 'realtime:late' && f.event === 'postgres_changes').map((f) => f.payload.data)
+    expect(changes.map((d) => d.type)).toEqual(['INSERT', 'UPDATE'])
+    expect(changes[1].record.state).toBe('late')
+    expect(changes.every((d) => d.errors === null)).toBe(true)
+    ws.close()
+  })
 })

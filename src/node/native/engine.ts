@@ -13,6 +13,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { DbEngine } from '../../db/engine.js'
 import { addPgvector } from './pgvector.js'
+import { addEmulatedExtensions } from './emulated-extensions.js'
 import { createPgPool, openSql, poolSize, type PgTarget } from '../../db/pg-pool.js'
 
 const DEFAULT_PG_VERSION = '17.7.0'
@@ -118,6 +119,7 @@ export async function ensurePostgres(version = DEFAULT_PG_VERSION, cacheDir?: st
   await download(version, t, root, dir, log)
   // (built for 17; a folder we may not write to still has a working PostgreSQL)
   if (version.startsWith('17.')) await addPgvector(dir, t).catch((e: Error) => log?.(`pgvector was not added to ${dir}: ${e.message}`))
+  addEmulatedExtensions(dir)
   return dir
 }
 
