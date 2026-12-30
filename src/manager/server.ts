@@ -279,8 +279,10 @@ export function startManager(opts: ManagerOptions): RunningManager {
     const { pathname: path } = url
     if (isCrossOrigin(req)) return Response.json({ message: 'Cross-origin request refused' }, { status: 403 })
     if (path === '/health') return Response.json({ name: 'bunbase', status: 'healthy' })
-    // on its public name the password and the login would be readable on the way
-    if (url.hostname === settings.managerDomain && !isLocalName(url.hostname) && req.headers.get('x-forwarded-proto') !== 'https') {
+    // On a public name the password and the login would be readable on the way. A proxy may also send names here that it does not know.
+    const proto = req.headers.get('x-forwarded-proto')
+    const local = isLocalName(url.hostname) || isLoopback(url.hostname)
+    if (!local && proto !== 'https' && (proto !== null || url.hostname === settings.managerDomain)) {
       return new Response("HTTPS does not work here yet. Open Bunbase on the server itself, or through SSH, and press Check HTTPS in Server settings.", { status: 403 })
     }
     if (path === '/manager/logo.svg') return new Response(LOGO_SVG, { headers: { 'content-type': 'image/svg+xml', 'cache-control': 'max-age=86400' } })

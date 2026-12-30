@@ -87,7 +87,7 @@ it("changes root's nginx only to a setup it writes itself, and puts back one tha
   mkdirSync(join(dir, 'modules'))
   mkdirSync(join(dir, 'elsewhere'))
   for (const f of ['modules/a.so', 'elsewhere/site', 'elsewhere/part']) writeFileSync(join(dir, f), '')
-  writeFileSync(join(dir, 'elsewhere/site'), `server {\n  include '${dir}/elsewhere/part';\n}`)
+  writeFileSync(join(dir, 'elsewhere/site'), `server { # see below\n  include # here\n '${dir}/elsewhere/part';\n}`)
   symlinkSync('../elsewhere/site', join(dir, 'sites/site'))
   for (const p of [nginx, helper, main, dir, 'sites', 'modules', 'modules/a.so', 'elsewhere', 'elsewhere/site', 'elsewhere/part']) loose(p.startsWith('/') ? p : join(dir, p))
   expect(check().exitCode).toBe(0)
@@ -166,6 +166,8 @@ describe('manager', () => {
     expect((await at('http')).status).toBe(403)
     expect((await at('https')).headers.get('set-cookie')).toContain('; Secure')
     projects.settings.managerDomain = undefined
+    // a name that nginx does not know may end up here too
+    expect((await call('/login', undefined, { host: 'other.example.com', 'x-forwarded-proto': 'http' })).status).toBe(403)
   })
 
   it('runs projects that know nothing of each other', { timeout: 120_000 }, async () => {

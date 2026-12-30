@@ -15,10 +15,17 @@ import { printUpdateNotice } from './update-notice.js'
 
 const DEFAULT_PORT = 54320
 
-function openBrowser(url: string): void {
+/** @param page a file that leads to `url`, for one with a token: other users can read the arguments of a program */
+function openBrowser(url: string, page?: string): void {
   if (!process.stdout.isTTY || process.env.CI || process.env.SSH_CONNECTION) return
   const cmd = process.platform === 'darwin' ? 'open' : process.platform === 'linux' && (process.env.DISPLAY || process.env.WAYLAND_DISPLAY) ? 'xdg-open' : null
-  if (cmd && Bun.which(cmd)) Bun.spawn([cmd, url], { stdout: 'ignore', stderr: 'ignore' }).unref()
+  let target = url
+  if (new URL(url).search) {
+    // (a browser in a snap cannot read our folder: there, the page asks for the printed link)
+    if (page && process.platform === 'darwin') writeFileSync((target = page), `<!doctype html><meta http-equiv="refresh" content="0;url=${url}">`, { mode: 0o600 })
+    else target = new URL(new URL(url).pathname, url).href
+  }
+  if (cmd && Bun.which(cmd)) Bun.spawn([cmd, target], { stdout: 'ignore', stderr: 'ignore' }).unref()
 }
 
 /** The manager that runs for this home already, asked at its address: a number in a file proves nothing. */
@@ -38,7 +45,7 @@ export async function manage(opts: CliOptions): Promise<void> {
   const other = await runningManager(lock)
   if (other) {
     console.log(`\n  Bunbase is running already: ${other}\n`)
-    return openBrowser(other)
+    return openBrowser(other, join(home, 'setup.html'))
   }
   const port = await findAvailablePort(opts.portIsDefault ? DEFAULT_PORT : opts.port, opts.host, opts.portIsDefault ? 20 : 1)
   if (port === null) throw new ConfigError(`port ${opts.port} is in use: choose another with --port <n>`)
@@ -50,7 +57,7 @@ export async function manage(opts: CliOptions): Promise<void> {
   writeFileSync(lock, first ? manager.setupUrl : manager.url, { mode: 0o600 })
   console.log(`\n  bunbase ${BUNBASE_BUILD}\n\n    Open: ${first ? manager.setupUrl : manager.url}\n    Data: ${home}\n`)
   if (first && isNetworkExposed(opts.host)) console.log("    From another computer, put this server's address in place of localhost.\n")
-  openBrowser(first ? manager.setupUrl : manager.url)
+  openBrowser(first ? manager.setupUrl : manager.url, join(home, 'setup.html'))
 
   let stopping = false
   const stop = async () => {
@@ -59,6 +66,7 @@ export async function manage(opts: CliOptions): Promise<void> {
     console.log('\n  stopping the projects…')
     await manager.close()
     rmSync(lock, { force: true })
+    rmSync(join(home, 'setup.html'), { force: true })
     process.exit(0)
   }
   process.on('SIGINT', stop)

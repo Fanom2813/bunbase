@@ -152,7 +152,8 @@ work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 # "conf <path>" is read for what it includes, "path <path>" is only looked at
 printf '%s\\n' "path $SELF" "path $NGINX" "path $FILE" "conf $MAIN" > "$work/todo"; : > "$work/seen"
 add() { grep -Fqx -- "$1" "$work/seen" || { printf '%s\\n' "$1" >> "$work/seen"; printf '%s\\n' "$1" >> "$work/next"; }; }
-named() { tr ';{}' '\\n\\n\\n' < "$2" | sed -nE "s/^[[:space:]]*$1[[:space:]]+[\\"']?([^\\"']*[^\\"'[:space:]]).*/\\1/p"; }
+# what follows a directive, wherever it stands: read with and without comments, as rather a path too many than one missed
+named() { { cat "$2"; echo; sed -E 's/(^|[[:space:];{}])#.*/\\1/' "$2"; } | tr -s '[:space:];{}' '\\n' | tr -d "\\"'" | awk -v names=" $1 " 'before { print } { before = index(names, " " $0 " ") }'; }
 while [ -s "$work/todo" ]; do
   : > "$work/next"
   while read -r what path; do
@@ -171,8 +172,11 @@ while [ -s "$work/todo" ]; do
         case "$name" in /*) ;; *) name="$(dirname "$MAIN")/$name" ;; esac
         for found in $name; do add "conf $found"; done
       done < "$work/names"
-      named load_module "$path" > "$work/names"
-      while read -r name; do case "$name" in /*) ;; *) name="$PREFIX/$name" ;; esac; add "path $name"; done < "$work/names"
+      # (what else root's own nginx process loads as code)
+      named 'load_module perl_modules perl_require init_by_lua_file' "$path" > "$work/names"
+      while read -r name; do
+        case "$name" in /*) add "path $name" ;; *) add "path $PREFIX/$name"; add "path $(dirname "$MAIN")/$name" ;; esac
+      done < "$work/names"
     fi
   done < "$work/todo"
   mv "$work/next" "$work/todo"
@@ -387,7 +391,7 @@ export class Proxy {
     const helper = nginxHelper(nginx, file, this.opts.ports)
     if (!existsSync(HELPER) || readFileSync(HELPER, 'utf8') !== helper) {
       const safe = run(['sh', '-c', helper, 'sh', 'check'])
-      if (!safe.ok) throw new Error(safe.text.slice(-600))
+      if (!safe.ok) throw new Error(`${safe.text.slice(-600)}${existsSync(HELPER) ? `. An earlier setup is still there; remove it with: sudo rm -f ${HELPER} /etc/sudoers.d/bunbase` : ''}`)
       const script = join(this.opts.home, 'nginx-setup.sh')
       writeFileSync(script, nginxSetup(helper, user), { mode: 0o600 })
       return { ...status, automatic: false, setup: `sudo sh '${script}'` }
