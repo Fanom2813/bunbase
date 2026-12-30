@@ -43,7 +43,7 @@ const TYPES: Record<string, string> = {
   webmanifest: 'application/manifest+json',
 }
 
-const SECURITY = {
+export const SECURITY = {
   'x-frame-options': 'DENY',
   'x-content-type-options': 'nosniff',
   'referrer-policy': 'strict-origin-when-cross-origin',
@@ -119,19 +119,17 @@ function page(title: string, text: string, status: number): Response {
   )
 }
 
-export function startStudio(backend: BunbaseBackend, opts: StudioOptions): RunningStudio {
-  if (backend.db.engine.minimalBootstrap) throw new Error('Studio needs a full PostgreSQL: start with --engine native or wasm')
-  const api = new StudioApi(backend, opts)
-  const log = opts.log ?? (() => {})
-  const hostname = opts.host ?? '127.0.0.1'
-  const login = opts.login ?? (opts.apiUrl !== undefined && !isLoopback(new URL(opts.apiUrl).hostname))
-
+/**
+ * Studio's pages, opened on the first visit.
+ * @param inject put at the start of the page's head
+ */
+export function studioPages(from: (() => Promise<StudioPack>) | undefined, log: (m: string) => void, inject = ''): (req: Request, url: URL) => Promise<Response> {
   let pack: StudioPack | undefined
   let failed = ''
   let retryAt = 0
   let loading: Promise<void> | undefined
   const load = (): Promise<void> =>
-    (loading ??= (opts.pages ?? (() => openStudio(log)))()
+    (loading ??= (from ?? (() => openStudio(log)))()
       .then(
         (p) => {
           pack = p
@@ -145,7 +143,7 @@ export function startStudio(backend: BunbaseBackend, opts: StudioOptions): Runni
       )
       .finally(() => (loading = undefined)))
 
-  const servePage = async (req: Request, url: URL): Promise<Response> => {
+  return async (req: Request, url: URL): Promise<Response> => {
     if (req.method !== 'GET' && req.method !== 'HEAD') return new Response('Method not allowed', { status: 405 })
     if (!pack) {
       if (failed && Date.now() < retryAt) return page('Studio could not be downloaded', `${failed}. It is tried again shortly. The API is not affected.`, 503)
@@ -167,7 +165,7 @@ export function startStudio(backend: BunbaseBackend, opts: StudioOptions): Runni
       return new Response('Not found', { status: 404 })
     }
     const name = file ?? '_shell.html'
-    const { body, encoding } = await pack.read(name, /\bbr\b/.test(req.headers.get('accept-encoding') ?? ''))
+    const { body, encoding } = await pack.read(name, !(inject && name === '_shell.html') && /\bbr\b/.test(req.headers.get('accept-encoding') ?? ''))
     const ext = name.slice(name.lastIndexOf('.') + 1).toLowerCase()
     const headers: Record<string, string> = { vary: 'accept-encoding' }
     let content = body
@@ -177,6 +175,7 @@ export function startStudio(backend: BunbaseBackend, opts: StudioOptions): Runni
       // The others are asked for on every visit (the SQL editor alone is 850 KB): the browser
       // says which one it has, and gets it again only when it is another.
       content = body instanceof Blob ? await body.bytes() : body
+      if (name === '_shell.html' && inject) content = Buffer.from(Buffer.from(content as Uint8Array).toString().replace('<head>', () => `<head>${inject}`))
       headers['cache-control'] = 'no-cache'
       headers.etag = `"${Bun.hash(content).toString(36)}${encoding ? `-${encoding}` : ''}"`
       // a proxy that compresses marks the tag as weak (W/)
@@ -187,6 +186,16 @@ export function startStudio(backend: BunbaseBackend, opts: StudioOptions): Runni
     if (encoding) headers['content-encoding'] = encoding
     return new Response(content as BodyInit, { headers })
   }
+}
+
+export function startStudio(backend: BunbaseBackend, opts: StudioOptions): RunningStudio {
+  if (backend.db.engine.minimalBootstrap) throw new Error('Studio needs a full PostgreSQL: start with --engine native or wasm')
+  const api = new StudioApi(backend, opts)
+  const log = opts.log ?? (() => {})
+  const hostname = opts.host ?? '127.0.0.1'
+  const login = opts.login ?? (opts.apiUrl !== undefined && !isLoopback(new URL(opts.apiUrl).hostname))
+
+  const servePage = studioPages(opts.pages, log)
 
   const respond = async (req: Request, server: Bun.Server<undefined>): Promise<Response> => {
     const url = new URL(req.url)

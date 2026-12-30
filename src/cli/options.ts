@@ -26,6 +26,8 @@ export interface CliOptions {
   positionals: string[]
   /** port to listen on for `start` */
   port: number
+  /** nobody chose {@link port} */
+  portIsDefault: boolean
   /** host/interface to bind */
   host: string
   /** project directory containing supabase/ */
@@ -93,17 +95,19 @@ function parseFlags(args: string[]) {
 
 /**
  * Parse argv (already sliced past `node cli.js`) into {@link CliOptions}. The
- * command defaults to `start`; env vars provide defaults for port, JWT secret,
+ * command defaults to the manager; env vars provide defaults for port, JWT secret,
  * and engine. Exits the process on an unknown flag or `--help`.
  */
 export function parseArgs(argv: string[]): CliOptions {
   const args = [...argv]
-  const command = args[0] && !args[0].startsWith('-') ? args.shift()! : 'start'
+  // Alone, or with nothing but where to listen, it is the manager. Other options are about one project, as `start` has them.
+  const command = args[0] && !args[0].startsWith('-') ? args.shift()! : args.every((a, i) => /^(-p|--port|--host)(=|$)/.test(a) || /^(-p|--port|--host)$/.test(args[i - 1] ?? '')) ? 'manager' : 'start'
   const opts: CliOptions = {
     command,
     positionals: [],
     // deploy platforms inject PORT; BUNBASE_PORT wins if both are set
     port: parseInt(process.env.BUNBASE_PORT ?? process.env.PORT ?? '54321', 10),
+    portIsDefault: !(process.env.BUNBASE_PORT ?? process.env.PORT),
     host: '127.0.0.1',
     dir: process.cwd(),
     dataDir: undefined,
@@ -135,7 +139,10 @@ export function parseArgs(argv: string[]): CliOptions {
     process.exit(0)
   }
   opts.positionals = positionals
-  if (values.port !== undefined) opts.port = parseInt(values.port, 10)
+  if (values.port !== undefined) {
+    opts.port = parseInt(values.port, 10)
+    opts.portIsDefault = false
+  }
   if (values.prod) {
     opts.prod = true
     opts.host = '0.0.0.0'
@@ -214,8 +221,11 @@ export function printHelp(): void {
 
 Usage: bunbase [command] [options]
 
-Commands:
-  start      start the server (default)
+  bunbase    open the manager in the browser: create, pause and delete projects, and give them
+             domains. They are kept in ~/.bunbase (BUNBASE_HOME). Takes --port (54320) and --host.
+
+Commands, for one project in a folder of its own:
+  start      start the server
   migrate    apply pending supabase/migrations/*.sql and exit
   status     list applied migrations
   version    print the version of bunbase

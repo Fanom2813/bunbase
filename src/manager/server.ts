@@ -1,0 +1,381 @@
+/** The manager's web server: login, its pages, and one Studio for all projects. */
+import { createHmac } from 'node:crypto'
+import { randomBytes, safeEqualBytes } from '../crypto.js'
+import { LOGO_SVG } from '../studio/logo.js'
+import { ORG, PROJECT } from '../studio/api.js'
+import { openStudio } from '../studio/release.js'
+import type { StudioPack } from '../studio/pack.js'
+import { isCrossOrigin, isLoopback, SECURITY, studioPages } from '../studio/server.js'
+import { enterPage, newPage, projectPage, projectsPage, serverPage, type Fonts, type Notice, type ProjectView } from './pages.js'
+import { hostName, isLocalName, ManagerError, type Project, type Projects } from './projects.js'
+import { checkAddress, type Proxy, type Site } from './proxy.js'
+
+const COOKIE = 'bunbase_session'
+const SESSION_DAYS = 30
+/** Wrong passwords an address may give in {@link WINDOW}. */
+const TRIES = 10
+const WINDOW = 10 * 60_000
+
+/**
+ * Runs before Studio's own code. Its pages for organizations, and for a project's name and domain, are made for
+ * Supabase's hosted service: their addresses open the manager's pages instead. (`default` is what Studio's logo leads to.) An ended login leads to the login page.
+ */
+const INJECT = `<script>(()=>{const own=p=>{let m;return p==='/'||/^\\/(org|organizations|projects|project\\/default)(\\/|$)/.test(p)?'/':/^\\/new(\\/|$)/.test(p)?'/new':(m=/^\\/project\\/([^/]+)\\/settings\\/general/.exec(p))?'/projects/'+m[1]:''};
+for(const k of ['pushState','replaceState']){const f=history[k];history[k]=function(s,t,u){const to=u==null?'':own(new URL(u,location.href).pathname);if(to)return location.assign(to);return f.apply(this,arguments)}}
+const get=window.fetch;window.fetch=async(...a)=>{const r=await get(...a);if(r.status===401&&r.headers.get('x-bunbase-login'))location.assign('/login?next='+encodeURIComponent(location.pathname));return r}})()</script>`
+
+export interface ManagerOptions {
+  port: number
+  host?: string
+  projects: Projects
+  proxy: Proxy
+  log?: (m: string) => void
+  pages?: () => Promise<StudioPack>
+}
+
+export interface RunningManager {
+  url: string
+  port: number
+  /** where the first password is set; from another computer it needs the token in it */
+  setupUrl: string
+  close(): Promise<void>
+}
+
+const redirect = (to: string, headers: Record<string, string> = {}): Response => new Response(null, { status: 303, headers: { location: to, ...headers } })
+/** Only a path of ours: a link must not lead away after the login. */
+const ownPath = (p: string | null): string => (p && /^\/(?![/\\])[\w\-./]*$/.test(p) ? p : '/')
+
+export function startManager(opts: ManagerOptions): RunningManager {
+  const { projects, proxy } = opts
+  const { settings } = projects
+  const log = opts.log ?? (() => {})
+  const host = opts.host ?? '127.0.0.1'
+  const setupToken = randomBytes(16).toHex()
+  const failures = new Map<string, { count: number; since: number }>()
+  /** shown once, on the next page of this browser */
+  const notices = new Map<string, Notice>()
+
+  let pack: Promise<StudioPack> | undefined
+  const open = () => (pack ??= (opts.pages ?? (() => openStudio(log)))().catch((e) => ((pack = undefined), Promise.reject(e))))
+  const studio = studioPages(open, log, INJECT)
+  let fonts: Fonts = {}
+  void open().then(
+    (p) => (fonts = { text: p.find('assets/InterVariable-', '.woff2'), heading: p.find('assets/manrope-latin-wght', '.woff2') }),
+    (e: Error) => log(`Studio's pages are not available: ${e.message}`)
+  )
+
+  // ── login ────────────────────────────────────────────────────────────
+
+  const sign = (until: number) => createHmac('sha256', settings.secret).update(`session:${until}`).digest('hex')
+  const session = (req: Request): Record<string, string> => {
+    const until = Date.now() + SESSION_DAYS * 86_400_000
+    const secure = req.headers.get('x-forwarded-proto') === 'https' ? '; Secure' : ''
+    return { 'set-cookie': `${COOKIE}=${until}.${sign(until)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_DAYS * 86_400}${secure}` }
+  }
+  const cookie = (req: Request) => req.headers.get('cookie')?.match(new RegExp(`(?:^|;\\s*)${COOKIE}=([^;]+)`))?.[1]
+  const isSignedIn = (req: Request): boolean => {
+    const [until, given = ''] = cookie(req)?.split('.') ?? []
+    return Number(until) > Date.now() && safeEqualBytes(Buffer.from(given), Buffer.from(sign(Number(until))))
+  }
+  /** Behind a proxy on this computer the visitor's address is the last one it wrote down. */
+  const visitor = (req: Request, address = ''): string => (isLoopback(address.replace(/^::ffff:/, '')) && req.headers.get('x-forwarded-for')?.split(',').at(-1)?.trim()) || address
+
+  async function isPassword(given: string, from: string): Promise<boolean> {
+    const now = Date.now()
+    for (const [k, f] of failures) if (now - f.since > WINDOW) failures.delete(k)
+    const f = failures.get(from) ?? { count: 0, since: now }
+    if (f.count >= TRIES) throw new ManagerError('Too many wrong passwords. Try again in 10 minutes.')
+    // counted before the slow check, so that many at once do not get past the limit
+    f.count++
+    failures.set(from, f)
+    const ok = await Bun.password.verify(given.slice(0, 1000), settings.password!)
+    if (ok) failures.delete(from)
+    return ok
+  }
+
+  async function setPassword(given: string): Promise<void> {
+    if (given.length < 8) throw new ManagerError('The password needs at least 8 characters.')
+    settings.password = await Bun.password.hash(given.slice(0, 1000))
+    settings.secret = randomBytes(32).toHex()
+    projects.save()
+  }
+
+  // ── addresses ────────────────────────────────────────────────────────
+
+  let port = opts.port
+  /** (a paused project keeps its names: they answer 502, where another site of the proxy could answer instead) */
+  const sites = (): Site[] => [
+    ...(settings.managerDomain ? [{ host: settings.managerDomain, port }] : []),
+    ...projects.list().flatMap((p) => projects.hosts(p).map((h) => ({ host: h, port: p.port }))),
+  ]
+  const connect = async () => {
+    const before = proxy.status.error
+    const status = await proxy.sync(sites(), settings.nginxCerts ?? [])
+    if (status.error && status.error !== before) log(`${status.kind}: ${status.error}`)
+  }
+  projects.onChange = () => void connect()
+
+  /** Try the address; with nginx, use a certificate that has come since. */
+  async function check(name: string): Promise<Notice> {
+    await connect()
+    if (proxy.status.kind === 'nginx' && !isLocalName(name) && !settings.nginxCerts?.includes(name)) {
+      settings.nginxCerts = [...(settings.nginxCerts ?? []), name]
+      await connect()
+      if (proxy.status.error) {
+        // nginx refuses a certificate that is not there
+        settings.nginxCerts = settings.nginxCerts.filter((h) => h !== name)
+        await connect()
+      }
+      projects.save()
+    }
+    const { ok, message } = await checkAddress(name, proxy.status.kind, isLocalName(name) ? proxy.httpPort : undefined)
+    return { ok, text: message }
+  }
+
+  // ── pages ────────────────────────────────────────────────────────────
+
+  const view = (p: Project): ProjectView => ({ ...p, ...projects.state(p.ref), url: projects.apiUrl(p), hosts: projects.hosts(p) })
+  const states = () => JSON.stringify(projects.list().map((p) => [p.ref, projects.state(p.ref).state]))
+  const html = (body: string, status = 200): Response => new Response(body, { status, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } })
+
+  async function page(req: Request, url: URL): Promise<Response | undefined> {
+    const key = cookie(req) ?? ''
+    const notice = () => {
+      const n = notices.get(key)
+      notices.delete(key)
+      return n
+    }
+    if (url.pathname === '/') return html(projectsPage(projects.list().map(view), states(), fonts, notice()))
+    if (url.pathname === '/new') return html(newPage(fonts))
+    if (url.pathname === '/server') {
+      await connect()
+      return html(serverPage(settings, proxy.status, fonts, notice()))
+    }
+    if (url.pathname === '/manager/states') return new Response(states(), { headers: { 'cache-control': 'no-store' } })
+    const p = projects.get(/^\/projects\/([^/]+)$/.exec(url.pathname)?.[1] ?? '')
+    return p && html(projectPage(view(p), proxy.status, states(), fonts, notice()))
+  }
+
+  /** What a form asks for. Returns where to go next, and what to say there. */
+  async function act(path: string, form: Map<string, string>, from: string): Promise<{ to: string; say?: Notice; headers?: (req: Request) => Record<string, string> }> {
+    const field = (name: string) => (form.get(name) ?? '').trim()
+    if (path === '/new') {
+      projects.create(field('name'))
+      await connect()
+      return { to: '/' }
+    }
+    if (path === '/server/proxy') {
+      await connect()
+      return { to: '/server' }
+    }
+    if (path === '/server/caddy') {
+      await proxy.startCaddy()
+      settings.ownCaddy = true
+      projects.save()
+      await connect()
+      return { to: '/server' }
+    }
+    if (path === '/server/save') {
+      const base = field('baseDomain').toLowerCase()
+      const baseDomain = base === 'localhost' ? base : hostName(base)
+      const managerDomain = field('managerDomain') ? hostName(field('managerDomain')) : undefined
+      const all = projects.list()
+      for (const p of all) {
+        const name = `${p.ref}.${baseDomain}`
+        if (name === managerDomain || all.some((o) => o.ref !== p.ref && o.domain === name)) throw new ManagerError(`${name} would belong to two at once.`)
+        if (p.domain && p.domain === managerDomain) throw new ManagerError(`${managerDomain} already belongs to the project ${p.name}.`)
+      }
+      const before = new Map(all.map((p) => [p.ref, projects.apiUrl(p)]))
+      Object.assign(settings, { baseDomain, managerDomain })
+      projects.save()
+      for (const p of all) if (projects.apiUrl(p) !== before.get(p.ref)) void projects.restart(p.ref)
+      await connect()
+      return { to: '/server', say: { ok: true, text: 'Saved.' } }
+    }
+    if (path === '/server/password') {
+      if (!(await isPassword(form.get('current') ?? '', from))) throw new ManagerError('The current password is not right.')
+      await setPassword(form.get('password') ?? '')
+      return { to: '/server', say: { ok: true, text: 'The password is changed.' }, headers: session }
+    }
+    const [, ref, what] = /^\/projects\/([^/]+)\/(\w+)$/.exec(path) ?? []
+    const p = projects.get(ref ?? '')
+    if (!p) throw new ManagerError('There is no such project.')
+    const here = `/projects/${ref}`
+    switch (what) {
+      case 'pause':
+        await projects.pause(ref)
+        return { to: '/' }
+      case 'resume':
+        void projects.resume(ref)
+        return { to: '/' }
+      case 'restart':
+        void projects.restart(ref)
+        return { to: '/' }
+      case 'check': {
+        if (!projects.hosts(p).includes(field('host'))) throw new ManagerError('That is not an address of this project.')
+        if (p.paused) throw new ManagerError('The project is paused. Resume it first.')
+        return { to: here, say: await check(field('host')) }
+      }
+      case 'save': {
+        const name = field('name')
+        if (!name || name.length > 60) throw new ManagerError('The name needs 1 to 60 characters.')
+        const domain = field('domain') ? hostName(field('domain')) : undefined
+        if (domain) projects.refuseTaken(domain, ref)
+        const site = field('siteUrl') ? URL.parse(field('siteUrl')) : null
+        if (field('siteUrl') && !(site && /^https?:$/.test(site.protocol))) throw new ManagerError("Your app's address must start with https:// or http://.")
+        Object.assign(p, { name, domain, siteUrl: site?.href.replace(/\/$/, '') })
+        projects.save()
+        await projects.restart(ref)
+        await connect()
+        return { to: here, say: domain && !p.paused ? await check(domain) : { ok: true, text: 'Saved.' } }
+      }
+      case 'delete':
+        if (field('confirm') !== ref) throw new ManagerError(`Nothing was deleted: type ${ref} to confirm.`)
+        await projects.remove(ref)
+        await connect()
+        return { to: '/', say: { ok: true, text: `${p.name} is deleted.` } }
+    }
+    throw new ManagerError('There is no such action.')
+  }
+
+  // ── Studio ───────────────────────────────────────────────────────────
+
+  /** Studio's API of one project is answered by that project. Calls that name none come from one of its pages. */
+  async function studioApi(req: Request, url: URL): Promise<Response> {
+    const path = url.pathname.slice('/api'.length)
+    const all = () => projects.list().map((p, i) => ({ ...PROJECT, id: i + 1, ref: p.ref, name: p.name, inserted_at: p.createdAt }))
+    if (req.method === 'GET' && path === '/platform/projects') return Response.json(all())
+    const inPath = /^\/(?:platform\/(?:projects|pg-meta|storage|auth)|v1\/projects)\/([^/]+)/.exec(path)?.[1]
+    const from = URL.parse(req.headers.get('referer') ?? '')?.pathname ?? ''
+    const ref = inPath ?? /^\/project\/([^/]+)/.exec(from)?.[1] ?? url.searchParams.get('project') ?? ''
+    const p = projects.get(ref)
+    if (!p) return Response.json({ message: 'There is no such project' }, { status: 404 })
+    if (projects.state(ref).state !== 'running') return Response.json({ message: `${p.name} is not running` }, { status: 503 })
+    const headers = new Headers({ authorization: `Bearer ${await projects.serviceKey(ref)}` })
+    for (const name of ['accept', 'accept-encoding', 'content-type', 'mcp-session-id', 'mcp-protocol-version']) {
+      const value = req.headers.get(name)
+      if (value) headers.set(name, value)
+    }
+    return fetch(`http://127.0.0.1:${p.port + 2}${url.pathname}${url.search}`, {
+      method: req.method,
+      headers,
+      body: req.body,
+      redirect: 'manual',
+      signal: req.signal,
+      decompress: false,
+    } as RequestInit).then((r) => new Response(r.body, r))
+  }
+
+  // ── requests ─────────────────────────────────────────────────────────
+
+  async function respond(req: Request, address: string | undefined): Promise<Response> {
+    const url = new URL(req.url)
+    const { pathname: path } = url
+    if (isCrossOrigin(req)) return Response.json({ message: 'Cross-origin request refused' }, { status: 403 })
+    if (path === '/health') return Response.json({ name: 'bunbase', status: 'healthy' })
+    if (path === '/manager/logo.svg') return new Response(LOGO_SVG, { headers: { 'content-type': 'image/svg+xml', 'cache-control': 'max-age=86400' } })
+    // (Studio's files are public, and the login page uses its fonts)
+    if (req.method === 'GET' && /^\/assets\/[\w.-]+\.woff2$/.test(path)) return studio(req, url)
+
+    const post = req.method === 'POST' && !path.startsWith('/api/')
+    const form = new Map<string, string>()
+    if (post) {
+      if (Number(req.headers.get('content-length') ?? Infinity) > 20_000) return new Response('Too large', { status: 413 })
+      for (const [k, v] of new URLSearchParams(await req.text())) form.set(k, v)
+    }
+    const from = visitor(req, address)
+
+    if (!settings.password) {
+      if (path.startsWith('/api/')) return Response.json({ message: 'Set a password first' }, { status: 401 })
+      if (path !== '/setup') return redirect('/setup')
+      // the first one here owns the server: that must be somebody on it, or with the link it printed
+      const token = form.get('token') || url.searchParams.get('token') || ''
+      const here = isLoopback(address?.replace(/^::ffff:/, '') ?? '') && isLoopback(url.hostname) && !req.headers.has('x-forwarded-for')
+      if (!here && !safeEqualBytes(Buffer.from(token), Buffer.from(setupToken))) {
+        return new Response('Open the link that Bunbase printed when it started: it lets you set the first password.', { status: 403 })
+      }
+      if (!post) return html(enterPage(true, fonts, '/', token))
+      try {
+        if (form.get('password') !== form.get('again')) throw new ManagerError('The two passwords are not the same.')
+        await setPassword(form.get('password') ?? '')
+      } catch (e) {
+        if (!(e instanceof ManagerError)) throw e
+        return html(enterPage(true, fonts, '/', token, e.message), 400)
+      }
+      return redirect('/', session(req))
+    }
+
+    if (path === '/login') {
+      const next = ownPath(form.get('next') ?? url.searchParams.get('next'))
+      if (!post) return isSignedIn(req) ? redirect(next) : html(enterPage(false, fonts, next))
+      try {
+        if (await isPassword(form.get('password') ?? '', from)) return redirect(next, session(req))
+        return html(enterPage(false, fonts, next, '', 'That password is not right.'), 401)
+      } catch (e) {
+        if (!(e instanceof ManagerError)) throw e
+        return html(enterPage(false, fonts, next, '', e.message), 429)
+      }
+    }
+    if (!isSignedIn(req)) {
+      if (path.startsWith('/api/') || path.startsWith('/manager/')) return Response.json({ message: 'Sign in first' }, { status: 401, headers: { 'x-bunbase-login': '1' } })
+      return post ? redirect('/login') : redirect(path === '/' ? '/login' : `/login?next=${encodeURIComponent(path)}`)
+    }
+    if (path === '/setup') return redirect('/')
+    if (path === '/logout' && post) return redirect('/login', { 'set-cookie': `${COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0` })
+    if (path.startsWith('/api/')) {
+      const res = await studioApi(req, url)
+      if (!res.headers.has('cache-control')) res.headers.set('cache-control', 'no-store')
+      return res
+    }
+    if (post) {
+      try {
+        const { to, say, headers } = await act(path, form, from)
+        const extra = headers?.(req) ?? {}
+        const key = /=([^;]+)/.exec(extra['set-cookie'] ?? '')?.[1] ?? cookie(req) ?? ''
+        if (say) notices.set(key, say)
+        return redirect(to, extra)
+      } catch (e) {
+        if (!(e instanceof ManagerError)) throw e
+        if (path === '/new') return html(newPage(fonts, form.get('name'), e.message), 400)
+        notices.set(cookie(req) ?? '', { ok: false, text: e.message })
+        const ref = /^\/projects\/([^/]+)\//.exec(path)?.[1]
+        return redirect(path.startsWith('/server/') ? '/server' : ref && projects.get(ref) ? `/projects/${ref}` : '/')
+      }
+    }
+    const mine = await page(req, url)
+    if (mine) return mine
+    if (/^\/(org|organizations|projects)(\/|$)/.test(path)) return redirect('/')
+    if (path.startsWith('/new/')) return redirect('/new')
+    const ref = /^\/project\/([^/]+)/.exec(path)?.[1]
+    if (ref && projects.state(ref).state !== 'running') return redirect(projects.get(ref) ? `/projects/${ref}` : '/')
+    if (ref && path.startsWith(`/project/${ref}/settings/general`)) return redirect(`/projects/${ref}`)
+    return studio(req, url)
+  }
+
+  const server = Bun.serve({
+    port: opts.port,
+    hostname: host,
+    idleTimeout: 255,
+    async fetch(req, server) {
+      const res = await respond(req, server.requestIP(req)?.address)
+      for (const [name, value] of Object.entries(SECURITY)) res.headers.set(name, value)
+      return res
+    },
+    error(e) {
+      log(`manager: ${e.message}`)
+      return new Response('Something went wrong. The details are in the terminal where Bunbase runs.', { status: 500 })
+    },
+  })
+  port = server.port!
+  const url = `http://${host === '0.0.0.0' || host === '::' ? 'localhost' : host}:${port}`
+  return {
+    url,
+    port,
+    setupUrl: `${url}/setup${isLoopback(host) ? '' : `?token=${setupToken}`}`,
+    async close() {
+      await server.stop(true)
+      await projects.close()
+      await proxy.close()
+    },
+  }
+}

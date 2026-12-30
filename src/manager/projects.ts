@@ -1,0 +1,380 @@
+/**
+ * The projects of this server. Each has a folder of its own under the manager's home, and runs as a Bunbase of its own
+ * (`bunbase start`), so it has its own database, files, users, keys and CPU core, and a crash stays in one project.
+ * Apps talk to that process directly: the manager only starts, watches and stops it.
+ */
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { createOwnSecret } from '../cli/own-secret.js'
+import { randomBytes } from '../crypto.js'
+import { defaultEngine } from '../default-engine.js'
+import { IS_BINARY } from '../node/engine-packages.js'
+import { findAvailablePort } from '../node/server.js'
+import { readServerLock } from '../node/server-lock.js'
+import { deriveApiKeys } from '../jwt.js'
+
+export interface Project {
+  /** its name in addresses: the subdomain, the folder, Studio's URL */
+  ref: string
+  name: string
+  port: number
+  createdAt: string
+  paused: boolean
+  /** a domain of its own, besides the one under {@link Settings.baseDomain} */
+  domain?: string
+  /** the app's address, where links in emails lead */
+  siteUrl?: string
+}
+
+export interface Settings {
+  /** argon2 hash; none until the first visit has set one */
+  password?: string
+  /** signs the login cookies; a new password makes a new one, which ends every session */
+  secret: string
+  /** projects get `<ref>.<baseDomain>` by themselves */
+  baseDomain: string
+  /** the manager's own address behind the proxy */
+  managerDomain?: string
+  /** the manager runs Caddy itself */
+  ownCaddy?: boolean
+  /** hosts whose certificate nginx has been seen to accept */
+  nginxCerts?: string[]
+  projects: Project[]
+}
+
+export type State = 'starting' | 'running' | 'stopping' | 'paused' | 'failed'
+
+/** Something the visitor can put right; the message is shown to them. */
+export class ManagerError extends Error {}
+
+interface Running {
+  state: State
+  child?: Bun.Subprocess
+  error?: string
+  /** failed starts in a row, for the wait before the next */
+  failures: number
+  retry?: ReturnType<typeof setTimeout>
+}
+
+const FIRST_PORT = 54400
+const RESERVED = new Set(['api', 'www', 'mail', 'admin', 'bunbase', 'studio', 'new', 'default', 'localhost'])
+
+/** Names under .localhost always mean this computer: they get plain HTTP, and no certificate. */
+export const isLocalName = (host: string): boolean => host === 'localhost' || host.endsWith('.localhost')
+
+/** A host name as it may go into a proxy's configuration, or an error. */
+export function hostName(input: string): string {
+  const host = input.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/$/, '')
+  const label = '[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+  if (host.length > 253 || !new RegExp(`^(${label}\\.)+${label}$`).test(host) || /\.\d+$/.test(host)) {
+    throw new ManagerError(`"${input.trim()}" is not a domain name. Write it like api.example.com, without a port or path.`)
+  }
+  return host
+}
+
+/** Settings of one project that must not reach the others through the manager's own environment. */
+const NOT_PASSED_ON =
+  /^(PORT|HOST|DATABASE_URL|API_EXTERNAL_URL|GOTRUE_.*|SUPABASE_.*|S3_.*|BUNBASE_(PORT|ENGINE|DATABASE_URL|JWT_.*|SITE_URL|API_EXTERNAL_URL|URI_ALLOW_LIST|STORAGE.*|S3_.*|DEPLOY_.*|PROJECT_.*|BEHIND_PROXY|HOME))$/
+
+/** Stop process `pid` if its command line has `mark` in it: the number may belong to another program by now. */
+export async function stopProcess(pid: number, mark: string, signal: NodeJS.Signals): Promise<void> {
+  const isIt = () => Bun.spawnSync(['ps', '-ww', '-p', String(pid), '-o', 'command='], { stdout: 'pipe', stderr: 'ignore' }).stdout.toString().trim().concat(' ').includes(mark)
+  if (!isIt()) return
+  process.kill(pid, signal)
+  for (let i = 0; i < 200 && isIt(); i++) await Bun.sleep(100)
+}
+
+export class Projects {
+  readonly settings: Settings
+  private running = new Map<string, Running>()
+  /** one start, stop or delete at a time for a project */
+  private queue = new Map<string, Promise<unknown>>()
+  private closing = false
+  /** called when a project's address may have changed */
+  onChange: () => void = () => {}
+
+  constructor(
+    readonly home: string,
+    private log: (m: string) => void = () => {},
+    private command: string[] = IS_BINARY ? [process.execPath] : [process.execPath, Bun.main],
+    private engine = defaultEngine({ platform: process.platform, arch: process.arch })
+  ) {
+    mkdirSync(join(home, 'projects'), { recursive: true })
+    // keys, passwords and every project's data
+    chmodSync(home, 0o700)
+    this.settings = existsSync(this.file)
+      ? (JSON.parse(readFileSync(this.file, 'utf8')) as Settings)
+      : { secret: randomBytes(32).toHex(), baseDomain: 'localhost', projects: [] }
+  }
+
+  private get file(): string {
+    return join(this.home, 'manager.json')
+  }
+
+  /** All of it, or the old file: never half. */
+  save(): void {
+    const part = `${this.file}.part`
+    writeFileSync(part, `${JSON.stringify(this.settings, null, 2)}\n`, { mode: 0o600 })
+    renameSync(part, this.file)
+  }
+
+  list(): Project[] {
+    return [...this.settings.projects].sort((a, b) => a.name.localeCompare(b.name))
+  }
+
+  get(ref: string): Project | undefined {
+    return this.settings.projects.find((p) => p.ref === ref)
+  }
+
+  dir(ref: string): string {
+    return join(this.home, 'projects', ref)
+  }
+
+  state(ref: string): { state: State; error?: string } {
+    const { state, error } = this.running.get(ref) ?? { state: this.get(ref)?.paused ? 'paused' : 'starting' }
+    return { state, error }
+  }
+
+  /** The names this project answers to, its own domain first. */
+  hosts(p: Project): string[] {
+    return [...new Set([p.domain, `${p.ref}.${this.settings.baseDomain}`].filter((h) => h !== undefined))]
+  }
+
+  /** Its public name, when it has one that others can reach. */
+  publicHost(p: Project): string | undefined {
+    return this.hosts(p).find((h) => !isLocalName(h))
+  }
+
+  /** The address an app uses. */
+  apiUrl(p: Project): string {
+    const host = this.publicHost(p)
+    return host ? `https://${host}` : `http://127.0.0.1:${p.port}`
+  }
+
+  async serviceKey(ref: string): Promise<string> {
+    const secret = readFileSync(join(this.dir(ref), '.bunbase', 'jwt-secret'), 'utf8').trim()
+    return (await deriveApiKeys(secret, 'deterministic')).serviceRoleKey
+  }
+
+  /** Whether another project, or the manager, has this name already. */
+  refuseTaken(host: string, except?: string): void {
+    const owner = this.settings.projects.find((p) => p.ref !== except && this.hosts(p).includes(host))
+    if (owner) throw new ManagerError(`${host} already belongs to the project ${owner.name}.`)
+    if (host === this.settings.managerDomain && except !== '') throw new ManagerError(`${host} is the address of this manager.`)
+  }
+
+  create(input: string): Project {
+    const name = input.trim()
+    if (!name) throw new ManagerError('Give the project a name.')
+    if (name.length > 60) throw new ManagerError('A name can have 60 characters at most.')
+    const base =
+      name.normalize('NFKD').toLowerCase().replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/, '') || 'project'
+    let ref = base
+    for (let n = 2; RESERVED.has(ref) || this.get(ref) || existsSync(this.dir(ref)) || this.isTaken(`${ref}.${this.settings.baseDomain}`); n++) ref = `${base}-${n}`
+    const dir = this.dir(ref)
+    mkdirSync(join(dir, 'supabase', 'migrations'), { recursive: true })
+    createOwnSecret(dir, join(dir, '.bunbase', 'pgdata'))
+    const project: Project = { ref, name, port: this.nextPort(), createdAt: new Date().toISOString(), paused: false }
+    this.settings.projects.push(project)
+    this.save()
+    void this.start(ref)
+    return project
+  }
+
+  private isTaken(host: string): boolean {
+    return host === this.settings.managerDomain || this.settings.projects.some((p) => this.hosts(p).includes(host))
+  }
+
+  private nextPort(from = FIRST_PORT, except?: string): number {
+    const used = new Set(this.settings.projects.filter((p) => p.ref !== except).map((p) => p.port))
+    while (used.has(from)) from += 10
+    return from
+  }
+
+  private inTurn<T>(ref: string, fn: () => Promise<T>): Promise<T> {
+    const next = (this.queue.get(ref) ?? Promise.resolve()).then(fn, fn)
+    this.queue.set(ref, next.catch(() => {}))
+    return next
+  }
+
+  /** Start what is not paused. */
+  startAll(): void {
+    for (const p of this.settings.projects) {
+      if (p.paused) this.running.set(p.ref, { state: 'paused', failures: 0 })
+      else void this.start(p.ref)
+    }
+  }
+
+  start(ref: string): Promise<void> {
+    return this.inTurn(ref, () => this.launch(ref))
+  }
+
+  private async launch(ref: string): Promise<void> {
+    const p = this.get(ref)
+    const before = this.running.get(ref)
+    if (!p || p.paused || this.closing || before?.child) return
+    clearTimeout(before?.retry)
+    const run: Running = { state: 'starting', failures: before?.failures ?? 0 }
+    this.running.set(ref, run)
+    try {
+      await this.stopLeftOver(ref)
+      await this.settlePort(p)
+      const logFile = join(this.dir(ref), '.bunbase', 'server.log')
+      writeFileSync(logFile, '', { mode: 0o600 })
+      const startedAt = Date.now()
+      const child = Bun.spawn([...this.command, 'start', '--dir', this.dir(ref), '--host', '127.0.0.1', '--port', String(p.port), '--engine', this.engine], {
+        cwd: this.dir(ref),
+        env: this.env(p),
+        stdin: 'ignore',
+        stdout: Bun.file(logFile),
+        stderr: Bun.file(logFile),
+      })
+      run.child = child
+      void child.exited.then((code) => this.ended(ref, run, code, Date.now() - startedAt))
+      // it writes this file once it answers
+      while (run.child && readServerLock(this.dir(ref))?.pid !== child.pid) await Bun.sleep(50)
+      if (!run.child) return
+      // it moves on by itself when another program took the port in the meantime
+      const port = readServerLock(this.dir(ref))?.port
+      if (port && port !== p.port) {
+        p.port = port
+        this.save()
+      }
+      run.state = 'running'
+      delete run.error
+      this.log(`${p.name} is running at ${this.apiUrl(p)}`)
+      this.onChange()
+    } catch (e) {
+      run.state = 'failed'
+      run.error = (e as Error).message
+      this.log(`${p.name} could not start: ${run.error}`)
+    }
+  }
+
+  private env(p: Project): Record<string, string> {
+    const env = Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined && !NOT_PASSED_ON.test(e[0])))
+    env.BUNBASE_PROJECT_REF = p.ref
+    env.BUNBASE_PROJECT_NAME = p.name
+    if (p.siteUrl) env.BUNBASE_SITE_URL = p.siteUrl
+    if (this.publicHost(p)) {
+      env.BUNBASE_API_EXTERNAL_URL = this.apiUrl(p)
+      env.BUNBASE_BEHIND_PROXY = '1'
+    }
+    return env
+  }
+
+  /** Both of its ports must be free: the API's, and Studio's two above it. */
+  private async settlePort(p: Project): Promise<void> {
+    for (let port = p.port; port < 65_000; port = this.nextPort(port + 10, p.ref)) {
+      if ((await findAvailablePort(port, '127.0.0.1', 1)) === null || (await findAvailablePort(port + 2, '127.0.0.1', 1)) === null) continue
+      if (port !== p.port) {
+        p.port = port
+        this.save()
+      }
+      return
+    }
+    throw new Error('no free port was found')
+  }
+
+  /**
+   * What a killed manager or project left running is stopped before a new start: the project's Bunbase, or its PostgreSQL
+   * alone, which would keep the database locked.
+   */
+  private async stopLeftOver(ref: string): Promise<void> {
+    const dir = this.dir(ref)
+    const pid = readServerLock(dir)?.pid
+    if (pid) await stopProcess(pid, `--dir ${dir} `, 'SIGTERM')
+    const data = join(dir, '.bunbase', 'pgdata')
+    const postgres = existsSync(join(data, 'postmaster.pid')) ? parseInt(readFileSync(join(data, 'postmaster.pid'), 'utf8'), 10) : 0
+    if (postgres) await stopProcess(postgres, `-D ${data} `, 'SIGINT')
+  }
+
+  private ended(ref: string, run: Running, code: number | null, lived: number): void {
+    run.child = undefined
+    if (run.state === 'stopping' || this.closing) return
+    run.state = 'failed'
+    run.error = this.lastLines(ref) || `it stopped with code ${code}`
+    run.failures = lived > 60_000 ? 1 : run.failures + 1
+    const wait = Math.min(60, 2 ** (run.failures - 1))
+    this.log(`${ref} stopped by itself (code ${code}); starting it again in ${wait} s. Log: ${join(this.dir(ref), '.bunbase', 'server.log')}`)
+    run.retry = setTimeout(() => void this.start(ref), wait * 1000)
+  }
+
+  private lastLines(ref: string): string {
+    try {
+      return readFileSync(join(this.dir(ref), '.bunbase', 'server.log'), 'utf8').trim().split('\n').filter((l) => l.trim()).slice(-6).join('\n').slice(-1500)
+    } catch {
+      return ''
+    }
+  }
+
+  private async halt(ref: string): Promise<void> {
+    const run = this.running.get(ref)
+    if (!run) return
+    clearTimeout(run.retry)
+    const { child } = run
+    run.state = 'stopping'
+    if (!child) return
+    child.kill('SIGTERM')
+    // it closes the database first; a kill would leave PostgreSQL to recover
+    const kill = setTimeout(() => child.kill('SIGKILL'), 20_000)
+    await child.exited
+    clearTimeout(kill)
+    run.child = undefined
+  }
+
+  pause(ref: string): Promise<void> {
+    const p = this.get(ref)
+    if (!p) throw new ManagerError('There is no such project.')
+    p.paused = true
+    this.save()
+    // a start that is still waiting for its database must not hold this up
+    const run = this.running.get(ref)
+    if (run?.state === 'starting') {
+      run.state = 'stopping'
+      run.child?.kill('SIGTERM')
+    }
+    return this.inTurn(ref, async () => {
+      await this.halt(ref)
+      if (this.get(ref)?.paused) this.running.set(ref, { state: 'paused', failures: 0 })
+      this.onChange()
+    })
+  }
+
+  resume(ref: string): Promise<void> {
+    const p = this.get(ref)
+    if (!p) throw new ManagerError('There is no such project.')
+    p.paused = false
+    this.save()
+    return this.start(ref)
+  }
+
+  /** Stop and start, for settings a project reads at its start. */
+  restart(ref: string): Promise<void> {
+    return this.inTurn(ref, async () => {
+      if (this.get(ref)?.paused) return
+      await this.halt(ref)
+      this.running.delete(ref)
+      await this.launch(ref)
+    })
+  }
+
+  /** The project and all its data, for good. */
+  async remove(ref: string): Promise<void> {
+    if (!this.get(ref)) throw new ManagerError('There is no such project.')
+    await this.pause(ref)
+    this.settings.projects = this.settings.projects.filter((p) => p.ref !== ref)
+    this.save()
+    this.running.delete(ref)
+    rmSync(this.dir(ref), { recursive: true, force: true })
+    this.onChange()
+  }
+
+  async close(): Promise<void> {
+    this.closing = true
+    await Promise.all([...this.running.keys()].map((ref) => this.halt(ref)))
+  }
+}
+
+export const managerHome = (): string => process.env.BUNBASE_HOME || join(homedir(), '.bunbase')

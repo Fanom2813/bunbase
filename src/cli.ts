@@ -2,6 +2,7 @@
 /**
  * bunbase CLI - a Docker-free Supabase-compatible backend.
  *
+ *   bunbase           the manager of all projects, in the browser
  *   bunbase start     start the server (applies pending migrations first)
  *   bunbase migrate   apply pending migrations and exit
  *   bunbase status    show applied migrations
@@ -9,6 +10,7 @@
  */
 import { dbArchive, dbDiff, dbPristine, dbPull, dbReset, inspect } from './cli/db.js'
 import { chooseEngine, engineCommand } from './cli/engine.js'
+import { manage } from './cli/manager.js'
 import { parseArgs, printHelp, resolveDataDir, type CliOptions } from './cli/options.js'
 import { refuseIfServerRunning, refuseIfUnshareableServer } from './cli/running-server.js'
 import { s3SettingsFromEnv } from './cli/settings.js'
@@ -100,7 +102,7 @@ async function start(opts: CliOptions): Promise<void> {
   await runProject(opts)
 }
 
-const COMMANDS: Record<string, Command> = { start, engine: engineCommand, migrate: runProject, status: runProject, storage: storageSync, db, inspect, gen: genTypes, functions, keys }
+const COMMANDS: Record<string, Command> = { manager: manage, start, engine: engineCommand, migrate: runProject, status: runProject, storage: storageSync, db, inspect, gen: genTypes, functions, keys }
 
 async function main(): Promise<void> {
   if (['--version', '-v', 'version'].includes(process.argv[2])) return console.log(BUNBASE_VERSION)

@@ -1,0 +1,75 @@
+/** `bunbase` alone: the manager of all projects on this server, in the browser. */
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { defaultEngine } from '../default-engine.js'
+import { Projects, managerHome } from '../manager/projects.js'
+import { Proxy } from '../manager/proxy.js'
+import { startManager } from '../manager/server.js'
+import { ConfigError } from '../node/config-toml.js'
+import { ensurePostgres } from '../node/native/engine.js'
+import { findAvailablePort } from '../node/server.js'
+import { isNetworkExposed } from '../security.js'
+import { BUNBASE_VERSION } from '../types.js'
+import type { CliOptions } from './options.js'
+import { printUpdateNotice } from './update-notice.js'
+
+const DEFAULT_PORT = 54320
+
+function openBrowser(url: string): void {
+  if (!process.stdout.isTTY || process.env.CI || process.env.SSH_CONNECTION) return
+  const cmd = process.platform === 'darwin' ? 'open' : process.platform === 'linux' && (process.env.DISPLAY || process.env.WAYLAND_DISPLAY) ? 'xdg-open' : null
+  if (cmd && Bun.which(cmd)) Bun.spawn([cmd, url], { stdout: 'ignore', stderr: 'ignore' }).unref()
+}
+
+/** The manager that runs for this home already, asked at its address: a number in a file proves nothing. */
+async function runningManager(file: string): Promise<string | undefined> {
+  if (!existsSync(file)) return undefined
+  const url = readFileSync(file, 'utf8').trim()
+  const res = await fetch(`${url}/health`, { signal: AbortSignal.timeout(2000) }).catch(() => null)
+  return ((await res?.json().catch(() => null)) as { name?: string } | null)?.name === 'bunbase' ? url : undefined
+}
+
+export async function manage(opts: CliOptions): Promise<void> {
+  if (process.getuid?.() === 0) throw new ConfigError('PostgreSQL does not run as root. Start bunbase as an ordinary user.')
+  const log = (m: string) => console.log(`  ${m}`)
+  const home = managerHome()
+  const projects = new Projects(home, log)
+  const lock = join(home, 'manager.url')
+  const other = await runningManager(lock)
+  if (other) {
+    console.log(`\n  Bunbase is running already: ${other}\n`)
+    return openBrowser(other)
+  }
+  const port = await findAvailablePort(opts.portIsDefault ? DEFAULT_PORT : opts.port, opts.host, opts.portIsDefault ? 20 : 1)
+  if (port === null) throw new ConfigError(`port ${opts.port} is in use: choose another with --port <n>`)
+
+  const proxy = new Proxy({ home, log })
+  const manager = startManager({ port, host: opts.host, projects, proxy, log })
+  writeFileSync(lock, manager.url)
+  const first = !projects.settings.password
+  console.log(`\n  bunbase ${BUNBASE_VERSION}\n\n    Open: ${first ? manager.setupUrl : manager.url}\n    Data: ${home}\n`)
+  if (first && isNetworkExposed(opts.host)) console.log("    From another computer, put this server's address in place of localhost.\n")
+  openBrowser(first ? manager.setupUrl : manager.url)
+
+  let stopping = false
+  const stop = async () => {
+    if (stopping) return
+    stopping = true
+    console.log('\n  stopping the projects…')
+    await manager.close()
+    rmSync(lock, { force: true })
+    process.exit(0)
+  }
+  process.on('SIGINT', stop)
+  process.on('SIGTERM', stop)
+
+  if (projects.settings.ownCaddy) await proxy.startCaddy().catch((e: Error) => log(e.message))
+  projects.startAll()
+  projects.onChange()
+  proxy.watch()
+  // so that the first project does not have to wait for it
+  if (!projects.settings.projects.length && defaultEngine({ platform: process.platform, arch: process.arch }) === 'native') {
+    void ensurePostgres(undefined, undefined, log).catch((e: Error) => log(e.message))
+  }
+  void printUpdateNotice(BUNBASE_VERSION)
+}

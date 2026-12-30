@@ -56,6 +56,11 @@ export class StudioPack {
     return Object.hasOwn(this.index, path)
   }
 
+  /** The first path that starts and ends like this: names under assets/ carry a hash. */
+  find(start: string, end: string): string | undefined {
+    return Object.keys(this.index).find((p) => p.startsWith(start) && p.endsWith(end))
+  }
+
   /** The file's bytes, still brotli-compressed when `brotli` is true and it is stored that way. */
   async read(path: string, brotli: boolean): Promise<{ body: Blob | Uint8Array; encoding?: 'br' }> {
     const [offset, length, compressed] = this.index[path]

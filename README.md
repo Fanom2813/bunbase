@@ -20,7 +20,9 @@ and uses what Bun has built in wherever it can.
 - **Cron, queues, webhooks, HTTP from SQL and pgvector** work without installing extensions.
 - **Light.** About 86 MB of memory after start and 71 MB after 1,000 inserts and 1,000 reads, PostgreSQL included
   (native engine, on a Mac).
-- **Made for one server.** One process and one database, on your computer or a machine you rent. Don't run several copies on
+- **Many projects on one server.** `bunbase` opens a page where you create them. Each has its own process and database, and
+  gets its domain and HTTPS through Caddy or nginx: [Projects](docs/projects.md).
+- **Made for one server.** One process and one database per project, on your computer or a machine you rent. Don't run several copies on
   the same database: there are no read replicas, automatic failover or regions.
 
 ## Quick start
@@ -107,7 +109,8 @@ sudo install bunbase-linux-x64 /usr/local/bin/bunbase
 bun install -g https://github.com/Fanom2813/bunbase/releases/latest/download/bunbase.tgz
 ```
 
-Then, in your project's folder, and not as root (PostgreSQL refuses that):
+For several projects, run `bunbase` and create them in the browser: see [Projects](docs/projects.md). For one, in your project's folder,
+and not as root (PostgreSQL refuses that):
 
 ```bash
 bunbase start --prod
@@ -153,6 +156,7 @@ Helpers for servers, such as `serve`, `FsStorageDriver` and `loadSupabaseProject
 - [Storage](docs/storage.md): access, files in S3 or R2, the S3 protocol, quotas, vector buckets, a CDN in front
 - [Edge Functions](docs/functions.md): plain Bun code, and how to bring functions over from Deno
 - [Studio](docs/studio.md)
+- [Projects](docs/projects.md): several on one server, domains, HTTPS, Caddy and nginx
 - [Compliance](COMPLIANCE.md), [roadmap](ROADMAP.md), [changelog](CHANGELOG.md)
 
 ## Working on Bunbase

@@ -96,10 +96,13 @@ async function freePort(opts: CliOptions): Promise<number> {
   return free
 }
 
+/** Set by the manager (src/manager) for the projects it runs. */
+const managed = process.env.BUNBASE_PROJECT_REF ? { ref: process.env.BUNBASE_PROJECT_REF, name: process.env.BUNBASE_PROJECT_NAME ?? process.env.BUNBASE_PROJECT_REF } : undefined
+
 /** Studio beside the API; null when it could not start, which must not take the API down. */
 function openStudio(backend: BunbaseBackend, opts: CliOptions, cfg: ReturnType<typeof loadProjectConfig>, at: { port: number; siteUrl: string; apiExternalUrl: string }): RunningStudio | null {
   // as in Supabase, two after the API's port
-  const studioPort = cfg.studio.port ?? at.port + 2
+  const studioPort = (managed ? undefined : cfg.studio.port) ?? at.port + 2
   try {
     return startStudio(backend, {
       port: studioPort,
@@ -108,7 +111,7 @@ function openStudio(backend: BunbaseBackend, opts: CliOptions, cfg: ReturnType<t
       apiUrl: at.apiExternalUrl === at.siteUrl ? undefined : at.apiExternalUrl,
       // a public address of the API or the app means there may be a proxy in front
       login:
-        cfg.studio.login ??
+        (managed ? true : cfg.studio.login) ??
         (process.env.NODE_ENV === 'production' ||
           [at.apiExternalUrl, at.siteUrl].some((u) => {
             const host = URL.parse(u)?.hostname
@@ -118,6 +121,7 @@ function openStudio(backend: BunbaseBackend, opts: CliOptions, cfg: ReturnType<t
       dbSchemas: cfg.api.schemas,
       maxRows: cfg.api.maxRows,
       databaseUrl: opts.databaseUrl,
+      project: managed,
       log: (msg) => console.log(`  ${msg}`),
     })
   } catch (e) {
@@ -192,10 +196,12 @@ export async function runProject(opts: CliOptions): Promise<void> {
   const port = opts.command === 'start' ? await freePort(opts) : opts.port
 
   const { mailer, sendEmailHook, mailDescription } = mailSettings(cfg)
-  const { smsTwilio, smsApiUrl, smsTestOtp, smsDescription } = smsSettings(cfg, opts.host)
+  // bound to this computer, but with a public name on a proxy: no less in the open than a server that is bound to the network
+  const reachedAs = process.env.BUNBASE_BEHIND_PROXY === '1' ? '0.0.0.0' : opts.host
+  const { smsTwilio, smsApiUrl, smsTestOtp, smsDescription } = smsSettings(cfg, reachedAs)
   const emailTemplates = emailTemplateFiles(cfg, opts.dir)
 
-  const siteUrl = process.env.BUNBASE_SITE_URL || cfg.auth.siteUrl || `http://${opts.host}:${port}`
+  const siteUrl = process.env.BUNBASE_SITE_URL || cfg.auth.siteUrl || (managed && process.env.BUNBASE_API_EXTERNAL_URL) || `http://${opts.host}:${port}`
 
   // Where this server itself answers. Emailed links are built on it, so it has
   // to be reachable from a mail client - while siteUrl above is the app, which
@@ -260,7 +266,7 @@ export async function runProject(opts: CliOptions): Promise<void> {
     // config.toml's site_url, then the bound address for plain local dev.
     siteUrl,
     apiExternalUrl,
-    host: opts.host,
+    host: reachedAs,
     jwtExpiry: cfg.auth.jwtExpiry,
     uriAllowList,
     authEnabled: cfg.auth.enabled,
@@ -345,7 +351,7 @@ export async function runProject(opts: CliOptions): Promise<void> {
     functionEnv = { ...cfg.functionSecrets, ...(await loadFunctionEnv(opts.dir)) }
     backend.functions.setSecrets(functionEnv, before)
   })
-  const studio = cfg.studio.enabled ? openStudio(backend, opts, cfg, { port, siteUrl, apiExternalUrl }) : null
+  const studio = cfg.studio.enabled || managed ? openStudio(backend, opts, cfg, { port, siteUrl, apiExternalUrl }) : null
   // the port and the database are ours, so no other server is receiving into this folder
   await localFiles.clearStaging((key) => backend.keepsPiece(key))
   console.log(`
@@ -353,7 +359,7 @@ export async function runProject(opts: CliOptions): Promise<void> {
 
            API URL: ${server.url}
             Studio: ${studio ? `${studio.url}${isNetworkExposed(opts.host) ? '  (password: the service_role key)' : ''}` : 'off'}
-             Email: ${sendEmailHook || mailer ? mailDescription : isNetworkExposed(opts.host) ? 'NOT CONFIGURED - no auth email is sent, and /inbox is off on a network-exposed host' : `dev inbox at ${server.url}/inbox (not delivered)`}
+             Email: ${sendEmailHook || mailer ? mailDescription : isNetworkExposed(reachedAs) ? 'NOT CONFIGURED - no auth email is sent, and /inbox is off on a network-exposed host' : `dev inbox at ${server.url}/inbox (not delivered)`}
     Mail templates: ${Object.keys(emailTemplates).length ? Object.keys(emailTemplates).join(', ') : 'built-in defaults'}
                SMS: ${smsDescription}
           Site URL: ${siteUrl}${apiExternalUrl === siteUrl ? '' : `\n      API external: ${apiExternalUrl}`}

@@ -23,12 +23,14 @@ export interface StudioApiOptions {
   maxRows?: number
   /** the real server when the database is not the embedded one; shown in the Connect dialog */
   databaseUrl?: string
+  /** which one it is when a manager runs several */
+  project?: { ref: string; name: string }
 }
 
 const NAME = 'Bunbase'
 const EPOCH = '2021-08-02T06:40:40.646Z'
 const PLAN = { id: 'enterprise', name: 'Enterprise' }
-const PROJECT = {
+export const PROJECT = {
   id: 1,
   ref: 'default',
   name: NAME,
@@ -38,7 +40,7 @@ const PROJECT = {
   region: 'local',
   inserted_at: EPOCH,
 }
-const ORG = { id: 1, name: NAME, slug: 'default-org-slug', billing_email: '', plan: PLAN }
+export const ORG = { id: 1, name: NAME, slug: 'default-org-slug', billing_email: '', plan: PLAN }
 
 /**
  * Pages for what Bunbase does not have: analytics buckets, the `wrappers` extension with which Studio shows vector
@@ -57,10 +59,13 @@ export class StudioApi {
   private functionsDir: string
   private db: { host: string; port: number; name: string; user: string }
 
+  private info = PROJECT
+
   constructor(
     private backend: BunbaseBackend,
     private opts: StudioApiOptions
   ) {
+    if (opts.project) this.info = { ...PROJECT, ...opts.project }
     this.snippets = new Snippets(join(opts.dir, 'supabase', 'snippets'))
     this.functionsDir = resolve(opts.dir, 'supabase', 'functions')
     this.logs = new StudioLogs(backend)
@@ -189,12 +194,12 @@ export class StudioApi {
           username: 'admin',
           first_name: 'Admin',
           last_name: '',
-          organizations: [{ ...ORG, projects: [{ ...PROJECT, connectionString: '' }] }],
+          organizations: [{ ...ORG, projects: [{ ...this.info, connectionString: '' }] }],
         })
       case 'GET /platform/organizations':
         return json([ORG])
       case 'GET /platform/projects':
-        return json([PROJECT])
+        return json([this.info])
       case 'GET /platform/organizations/default-org-slug/billing/subscription':
         return json({
           current_period_end: 0,
@@ -265,7 +270,7 @@ export class StudioApi {
 
     switch (`${method} ${path}`) {
       case 'GET ':
-        return json({ ...PROJECT, connectionString: '', restUrl })
+        return json({ ...this.info, connectionString: '', restUrl })
       case 'GET /databases':
         return json([
           {
@@ -276,7 +281,7 @@ export class StudioApi {
             db_name: this.db.name,
             db_port: this.db.port,
             db_user: this.db.user,
-            identifier: 'default',
+            identifier: this.info.ref,
             inserted_at: '',
             region: 'local',
             restUrl,
@@ -297,8 +302,8 @@ export class StudioApi {
           db_user: this.db.user,
           inserted_at: EPOCH,
           jwt_secret: this.backend.jwtSecret,
-          name: NAME,
-          ref: 'default',
+          name: this.info.name,
+          ref: this.info.ref,
           region: 'local',
           service_api_keys: [
             { api_key: this.backend.anonKey, name: 'anon key', tags: 'anon' },

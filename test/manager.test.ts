@@ -1,0 +1,177 @@
+import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { parseArgs } from '../src/cli/options.js'
+import { hostName, Projects } from '../src/manager/projects.js'
+import { caddyConfig, nginxConfig, nginxHelper, Proxy } from '../src/manager/proxy.js'
+import { startManager, type RunningManager } from '../src/manager/server.js'
+
+const CLI = join(process.cwd(), 'src', 'cli.ts')
+const engine = process.env.BUNBASE_TEST_ENGINE === 'native' ? 'native' : 'wasm'
+
+it('is what bunbase does alone, and options about a project still mean that project', () => {
+  expect(parseArgs([]).command).toBe('manager')
+  expect(parseArgs(['--port', '4000', '--host=0.0.0.0'])).toMatchObject({ command: 'manager', port: 4000, portIsDefault: false })
+  expect(parseArgs(['--engine', 'native']).command).toBe('start')
+  expect(parseArgs(['start']).command).toBe('start')
+})
+
+it('takes only names that are safe in a proxy setup', () => {
+  expect(hostName(' https://API.example.com/ ')).toBe('api.example.com')
+  for (const bad of ['', 'example', '1.2.3.4', 'a.com:80', 'a.com/x', 'a.com; }', '-a.com', '*.a.com', 'a..com', 'a.com\nb.com']) expect(() => hostName(bad), bad).toThrow('is not a domain name')
+})
+
+describe('Caddy', () => {
+  const theirs = { apps: { http: { servers: { srv0: { listen: [':443'], routes: [{ match: [{ host: ['mine.com'] }], terminal: true }] } } }, tls: { x: 1 } } }
+  const hosts = (server: any) => server.routes.map((r: any) => r.match[0].host[0])
+
+  it('keeps what was there, puts ours first, and takes them out again', () => {
+    const { config, taken } = caddyConfig(theirs, [{ host: 'shop.com', port: 1 }, { host: 'mine.com', port: 2 }, { host: 'a.localhost', port: 3 }])
+    expect(taken).toEqual(['mine.com'])
+    expect(hosts(config.apps.http.servers.srv0)).toEqual(['shop.com', 'mine.com'])
+    expect(config.apps.http.servers.bunbase_http).toMatchObject({ listen: [':80'], automatic_https: { skip: ['a.localhost'] } })
+    // only from this computer: anybody can send that name as the Host
+    expect(config.apps.http.servers.bunbase_http.routes[0].match[0].remote_ip).toEqual({ ranges: ['127.0.0.0/8', '::1/128'] })
+    expect(config.apps.tls).toEqual({ x: 1 })
+    expect(caddyConfig(config, [{ host: 'shop.com', port: 1 }, { host: 'mine.com', port: 2 }, { host: 'a.localhost', port: 3 }]).config).toEqual(config)
+    expect(caddyConfig(config, []).config).toEqual(theirs)
+  })
+
+  it('starts from an empty setup', () => {
+    expect(hosts(caddyConfig(null, [{ host: 'shop.com', port: 1 }]).config.apps.http.servers.bunbase)).toEqual(['shop.com'])
+  })
+})
+
+it('writes HTTPS for nginx only where there is a certificate', () => {
+  const text = nginxConfig([{ host: 'a.com', port: 1 }, { host: 'b.com', port: 2 }], ['a.com'])
+  expect(text.match(/listen 443 ssl/g)).toHaveLength(1)
+  expect(text).toContain('/etc/letsencrypt/live/a.com/fullchain.pem')
+  expect(text).toContain('server 127.0.0.1:2;')
+})
+
+it("changes root's nginx only to a setup it writes itself, and puts back one that nginx refuses", () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tb-helper-'))
+  const file = join(dir, 'bunbase.conf')
+  const nginx = join(dir, 'nginx')
+  const helper = join(dir, 'helper')
+  writeFileSync(nginx, `#!/bin/sh\n! grep -q refused.com '${file}'\n`)
+  chmodSync(nginx, 0o755)
+  writeFileSync(helper, nginxHelper(nginx, file))
+  const send = (lines: string) => Bun.spawnSync(['sh', helper], { stdin: Buffer.from(lines), stderr: 'pipe' }).exitCode
+  expect(send('a.com 2001 plain\nb.com 2002 secure\nc.localhost 2001 local\n')).toBe(0)
+  const good = readFileSync(file, 'utf8')
+  expect(good).toBe(nginxConfig([{ host: 'a.com', port: 2001 }, { host: 'b.com', port: 2002 }, { host: 'c.localhost', port: 2001 }], ['b.com']))
+  expect(good.match(/deny all/g)).toHaveLength(1)
+  for (const bad of ['a.com;} 2001 plain', 'a.com 80 plain', 'a.com 2001 other', 'a.com 2001 plain x', '../x 2001 plain', 'A.com 2001 plain', 'a/e;id 2001 plain', ' ', 'a.com 2001;1 plain']) expect(send(`${bad}\n`), bad).toBe(2)
+  expect(send('refused.com 2001 plain\n')).toBe(1)
+  expect(readFileSync(file, 'utf8')).toBe(good)
+  rmSync(dir, { recursive: true, force: true })
+})
+
+describe('manager', () => {
+  const home = mkdtempSync(join(tmpdir(), 'tb-manager-'))
+  let projects: Projects
+  let manager: RunningManager
+  let cookie = ''
+  const call = (path: string, form?: Record<string, string>, headers: Record<string, string> = {}) =>
+    fetch(manager.url + path, { method: form ? 'POST' : 'GET', redirect: 'manual', headers: { cookie, ...headers }, body: form && new URLSearchParams(form) })
+  const until = async (state: string, ref = 'my-shop') => {
+    for (let i = 0; projects.state(ref).state !== state; i++) {
+      if (i > 600) throw new Error(`still ${JSON.stringify(projects.state(ref))}`)
+      await Bun.sleep(100)
+    }
+  }
+  const sql = (ref: string, query: string) =>
+    fetch(`${manager.url}/api/platform/pg-meta/${ref}/query`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ query }) }).then((r) => r.json())
+
+  beforeAll(() => {
+    projects = new Projects(home, () => {}, [process.execPath, CLI], engine)
+    const proxy = new Proxy({ home, caddyAdmin: 'http://127.0.0.1:1' })
+    manager = startManager({ port: 0, projects, proxy, pages: () => Promise.reject(new Error('not in this test')) })
+  })
+  afterAll(async () => {
+    await manager.close()
+    rmSync(home, { recursive: true, force: true })
+  })
+
+  it('asks for a password first, from this computer or with the printed link', async () => {
+    expect((await call('/')).headers.get('location')).toBe('/setup')
+    expect((await call('/setup')).status).toBe(200)
+    // came through a proxy: may be anybody
+    expect((await call('/setup', { password: 'long enough', again: 'long enough' }, { 'x-forwarded-for': '9.9.9.9' })).status).toBe(403)
+    expect((await call('/setup', { password: 'short', again: 'short' })).status).toBe(400)
+    const res = await call('/setup', { password: 'long enough', again: 'long enough' })
+    cookie = res.headers.get('set-cookie')!.split(';')[0]
+    expect(res.headers.get('set-cookie')).toContain('HttpOnly; SameSite=Lax')
+    expect((await call('/')).status).toBe(200)
+    expect(readFileSync(join(home, 'manager.json'), 'utf8')).not.toContain('long enough')
+    expect(statSync(join(home, 'manager.json')).mode & 0o777).toBe(0o600)
+  })
+
+  it('lets nobody in without it', async () => {
+    const mine = cookie
+    for (const wrong of ['', 'bunbase_session=99999999999999.00', mine.replace(/=(\d)/, '=9$1')]) {
+      cookie = wrong
+      expect((await call('/server')).headers.get('location')).toBe('/login?next=%2Fserver')
+      expect((await call('/api/platform/projects')).status).toBe(401)
+      expect((await call('/new', { name: 'x' })).headers.get('location')).toBe('/login')
+    }
+    expect((await call('/setup', { password: 'another one', again: 'another one' })).headers.get('location')).toBe('/login')
+    expect((await call('/login', { password: 'long enough', next: '//evil.test' })).headers.get('location')).toBe('/')
+    const from = { 'x-forwarded-for': '1.1.1.1' }
+    const tries = await Promise.all(Array.from({ length: 12 }, () => call('/login', { password: 'wrong' }, from).then((r) => r.status)))
+    expect(tries.filter((s) => s === 429)).toHaveLength(2)
+    expect((await call('/login', { password: 'long enough' }, from)).status).toBe(429)
+    cookie = mine
+    expect((await call('/new', { name: 'x' }, { origin: 'https://evil.test' })).status).toBe(403)
+    expect(projects.list()).toHaveLength(0)
+  })
+
+  it('runs projects that know nothing of each other', { timeout: 120_000 }, async () => {
+    await call('/new', { name: 'My Shop!' })
+    await call('/new', { name: 'My shop' })
+    expect(projects.list().map((p) => p.ref).sort()).toEqual(['my-shop', 'my-shop-2'])
+    await Promise.all([until('running'), until('running', 'my-shop-2')])
+    await sql('my-shop', 'create table t(id int); insert into t values (7)')
+    expect(await sql('my-shop', 'select * from t')).toEqual([{ id: 7 }])
+    expect(await sql('my-shop-2', 'select * from t')).toMatchObject({ code: '42P01' })
+    expect(await projects.serviceKey('my-shop')).not.toBe(await projects.serviceKey('my-shop-2'))
+    // a project's own Studio API is not open to whoever reaches its port
+    expect((await fetch(`http://127.0.0.1:${projects.get('my-shop')!.port + 2}/api/platform/projects`)).status).toBe(401)
+  })
+
+  it('starts a project again after it was killed, and after a pause', { timeout: 120_000 }, async () => {
+    const lock = join(projects.dir('my-shop'), '.bunbase', 'server.json')
+    process.kill(JSON.parse(readFileSync(lock, 'utf8')).pid, 'SIGKILL')
+    await until('failed')
+    await until('running')
+    await call('/projects/my-shop/pause', {})
+    expect(projects.state('my-shop').state).toBe('paused')
+    expect((await fetch(`${manager.url}/api/platform/projects/my-shop`, { headers: { cookie } })).status).toBe(503)
+    await call('/projects/my-shop/resume', {})
+    await until('running')
+    expect(await sql('my-shop', 'select * from t')).toEqual([{ id: 7 }])
+  })
+
+  it('gives a project its domain, and closes the test inbox there', { timeout: 60_000 }, async () => {
+    // (a restart may move it to another port)
+    const inbox = () => fetch(`http://127.0.0.1:${projects.get('my-shop')!.port}/inbox`).then((r) => r.status)
+    expect(await inbox()).toBe(200)
+    await call('/projects/my-shop/save', { name: 'Shop', domain: 'api.shop.invalid' })
+    await until('running')
+    expect(projects.apiUrl(projects.get('my-shop')!)).toBe('https://api.shop.invalid')
+    expect(await inbox()).not.toBe(200)
+    await call('/projects/my-shop-2/save', { name: 'Other', domain: 'api.shop.invalid' })
+    expect(await (await call('/projects/my-shop-2')).text()).toContain('already belongs to the project Shop')
+  })
+
+  it('deletes only when the name is typed', { timeout: 60_000 }, async () => {
+    await call('/projects/my-shop-2/delete', { confirm: 'my-shop' })
+    expect(projects.get('my-shop-2')).toBeDefined()
+    await call('/projects/my-shop-2/delete', { confirm: 'my-shop-2' })
+    expect(projects.get('my-shop-2')).toBeUndefined()
+    expect(existsSync(projects.dir('my-shop-2'))).toBe(false)
+    expect(existsSync(projects.dir('my-shop'))).toBe(true)
+  })
+})
