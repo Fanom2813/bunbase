@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseArgs } from '../src/cli/options.js'
-import { projectsPage } from '../src/manager/pages.js'
+import { newPage, projectsPage } from '../src/manager/pages.js'
 import { hostName, Projects } from '../src/manager/projects.js'
 import { caddyConfig, nginxConfig, nginxHelper, Proxy } from '../src/manager/proxy.js'
 import { startManager, type RunningManager } from '../src/manager/server.js'
@@ -17,6 +17,20 @@ it('is what bunbase does alone, and options about a project still mean that proj
   expect(parseArgs(['--port', '4000', '--host=0.0.0.0'])).toMatchObject({ command: 'manager', port: 4000, portIsDefault: false })
   expect(parseArgs(['--engine', 'native']).command).toBe('start')
   expect(parseArgs(['start']).command).toBe('start')
+})
+
+it('offers the engines of this computer on the New project page, and refuses one it cannot run', () => {
+  const page = newPage(undefined, '', undefined, ['native', 'wasm'])
+  expect(page).toContain('<select id="engine" name="engine">')
+  expect(page).toContain('Native PostgreSQL (recommended)')
+  expect(page).toContain('WebAssembly (PGlite)')
+  expect(newPage(undefined, '', undefined, ['wasm'])).not.toContain('Native PostgreSQL')
+  const home = mkdtempSync(join(tmpdir(), 'bunbase-engines-'))
+  try {
+    expect(() => new Projects(home).create('x', 'pgmem')).toThrow('cannot run on this computer')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
 })
 
 it('takes only names that are safe in a proxy setup', () => {
@@ -187,7 +201,8 @@ describe('manager', () => {
 
   it('runs projects that know nothing of each other', { timeout: 120_000 }, async () => {
     await call('/new', { name: 'My Shop!' })
-    await call('/new', { name: 'My shop' })
+    await call('/new', { name: 'My shop', engine: engine })
+    expect(projects.get('my-shop-2')!.engine).toBe(engine)
     expect(projects.list().map((p) => p.ref).sort()).toEqual(['my-shop', 'my-shop-2'])
     await Promise.all([until('running'), until('running', 'my-shop-2')])
     await sql('my-shop', 'create table t(id int); insert into t values (7)')

@@ -157,7 +157,7 @@ export function startManager(opts: ManagerOptions): RunningManager {
       return n
     }
     if (url.pathname === '/') return html(projectsPage(projects.list().map(view), states(), css, notice()))
-    if (url.pathname === '/new') return html(newPage(css))
+    if (url.pathname === '/new') return html(newPage(css, '', undefined, projects.engines()))
     if (url.pathname === '/server') {
       await connect()
       return html(serverPage(settings, proxy.status, css, notice(), opts.program && { version: opts.program.version, installed: await opts.program.installed() }))
@@ -204,7 +204,7 @@ export function startManager(opts: ManagerOptions): RunningManager {
   async function act(path: string, form: Map<string, string>, from: string): Promise<{ to: string; say?: Notice; headers?: (req: Request) => Record<string, string> }> {
     const field = (name: string) => (form.get(name) ?? '').trim()
     if (path === '/new') {
-      projects.create(field('name'))
+      projects.create(field('name'), field('engine'))
       await connect()
       return { to: '/' }
     }
@@ -454,7 +454,7 @@ export function startManager(opts: ManagerOptions): RunningManager {
         return redirect(to, extra)
       } catch (e) {
         if (!(e instanceof ManagerError)) throw e
-        if (path === '/new') return html(newPage(css, form.get('name'), e.message), 400)
+        if (path === '/new') return html(newPage(css, form.get('name'), e.message, projects.engines(), form.get('engine')), 400)
         notices.set(cookie(req) ?? '', { ok: false, text: e.message })
         const ref = /^\/projects\/([^/]+)\//.exec(path)?.[1]
         return redirect(path.startsWith('/server/') ? '/server' : ref && projects.get(ref) ? `/projects/${ref}` : '/')

@@ -72,7 +72,7 @@ export function readServerLock(projectDir: string): ServerLock | null {
   if (!existsSync(path)) return null
   try {
     const parsed = JSON.parse(readFileSync(path, 'utf8')) as Partial<ServerLock>
-    if (typeof parsed.pid !== 'number' || !Number.isInteger(parsed.pid) || parsed.pid <= 1) return null // a pid that is not a process of ours to signal
+    if (typeof parsed.pid !== 'number' || !Number.isInteger(parsed.pid) || parsed.pid < 1) return null // never a pid (0 and negatives would signal a whole group); 1 is a server in a container
     if (parsed.pid === process.pid) return null // our own marker
     try {
       process.kill(parsed.pid, 0) // throws when the process is gone

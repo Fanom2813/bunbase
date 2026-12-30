@@ -28,8 +28,8 @@ body{margin:0;min-height:100vh;font-size:var(--text-sm);line-height:1.5}
 h1,h2,.brand{font-family:var(--font-heading);font-weight:600;color:var(--foreground)}h1{font-size:var(--text-2xl);line-height:1.3333;letter-spacing:var(--tracking-tight)}h2{font-size:var(--text-xl);line-height:1.4}
 p,h1,h2,ul{margin:0}.hint,.lead{color:var(--muted-foreground)}.lead{font-size:var(--text-base);margin-top:4px}.panel a:not(.btn),.link{color:var(--foreground);text-decoration:underline;text-decoration-color:var(--border-stronger);text-underline-offset:3px}.panel a:not(.btn):hover{text-decoration-color:currentColor}
 label{display:block;color:var(--foreground)}
-input{width:100%;height:34px;padding:0 12px;font:inherit;color:var(--foreground);background:var(--field);border:1px solid var(--input);border-radius:var(--radius-md)}input:hover{border-color:var(--border-control-hover)}input::placeholder{color:var(--tertiary-foreground);opacity:1}input[readonly]{color:var(--muted-foreground);border-color:var(--border)}
-input:focus-visible,button:focus-visible,a:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
+input,select{width:100%;height:34px;padding:0 12px;font:inherit;color:var(--foreground);background:var(--field);border:1px solid var(--input);border-radius:var(--radius-md)}input:hover,select:hover{border-color:var(--border-control-hover)}input::placeholder{color:var(--tertiary-foreground);opacity:1}input[readonly]{color:var(--muted-foreground);border-color:var(--border)}
+input:focus-visible,select:focus-visible,button:focus-visible,a:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
 .btn{display:inline-flex;align-items:center;justify-content:center;height:26px;padding:0 10px;font-size:var(--text-xs);font-weight:500;line-height:1;white-space:nowrap;cursor:pointer;color:var(--foreground);background:var(--secondary);border:0;border-radius:var(--radius-md);box-shadow:var(--button-shadow-default);transition:background-color .2s}
 [data-theme=light] .btn{background:var(--card)}.btn:hover,[data-theme=light] .btn:hover{background:color-mix(in oklab,var(--foreground) 6%,var(--card))}
 .btn.go,[data-theme=light] .btn.go{color:var(--primary-solid-foreground);background:var(--primary-solid);box-shadow:var(--button-shadow-raised)}.btn.go:hover,[data-theme=light] .btn.go:hover{background:var(--primary-solid-hover)}
@@ -64,6 +64,8 @@ if(b.dataset.show){const i=document.getElementById(b.dataset.show);const on=i.ty
 if(b.dataset.copy){navigator.clipboard?.writeText(b.dataset.copy).then(()=>{b.textContent='Copied';setTimeout(()=>b.textContent='Copy',1500)})}});
 addEventListener('submit',e=>{const b=e.submitter;if(b)setTimeout(()=>{b.disabled=true;if(b.dataset.busy)b.textContent=b.dataset.busy})});
 addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
+const pick=document.getElementById('engine');
+if(pick)pick.addEventListener('change',()=>document.querySelectorAll('[data-engine]').forEach(p=>{p.hidden=p.dataset.engine!==pick.value}));
 const live=document.querySelector('[data-states]');
 if(live){let at=live.dataset.states;const look=async()=>{try{const r=await fetch('/manager/states');if(r.status===401)return location.assign('/login');if(await r.text()!==at&&!document.querySelector('input:focus'))return location.replace(location.pathname)}catch{}setTimeout(look,document.hidden?5000:1000)};setTimeout(look,1000)}
 `
@@ -134,10 +136,17 @@ export function projectsPage(projects: ProjectView[], states: string, css?: stri
   return frame('Projects', `<div class="row head"><h1>Projects</h1>${projects.length ? '<a class="btn go" href="/new">New project</a>' : ''}</div>${note(notice)}<div data-states="${esc(states)}">${list}</div>`, css)
 }
 
-export function newPage(css?: string, name = '', error?: string): string {
+const ENGINES: Record<string, [string, string]> = {
+  native: ['Native PostgreSQL', 'A real PostgreSQL server of its own. Fastest, all extensions, works with any Postgres tool. Recommended.'],
+  wasm: ['WebAssembly (PGlite)', 'PostgreSQL inside the project process: nothing to install, but slower, one connection and fewer extensions.'],
+}
+
+export function newPage(css?: string, name = '', error?: string, engines: string[] = ['native', 'wasm'], engine = ''): string {
+  const options = engines.map((e) => `<option value="${e}"${e === (engine || engines[0]) ? ' selected' : ''}>${esc(ENGINES[e]?.[0] ?? e)}${e === engines[0] ? ' (recommended)' : ''}</option>`).join('')
+  const about = engines.map((e) => `<p class="hint engine" data-engine="${e}"${e === (engine || engines[0]) ? '' : ' hidden'}>${esc(ENGINES[e]?.[1] ?? '')}</p>`).join('')
   return frame(
     'New project',
-    `<h1>New project</h1><p class="lead">It gets its own PostgreSQL database, users, files and API keys.</p><div style="margin-top:24px">${note(error ? { ok: false, text: error } : undefined)}${formCard('/new', [field('name', 'Project name', `<input id="name" name="name" value="${esc(name)}" maxlength="60" required autofocus autocomplete="off">`)], '<button class="btn go" data-busy="Creating…">Create project</button><a class="btn" href="/">Cancel</a>')}</div>`,
+    `<h1>New project</h1><p class="lead">It gets its own PostgreSQL database, users, files and API keys.</p><div style="margin-top:24px">${note(error ? { ok: false, text: error } : undefined)}${formCard('/new', [field('name', 'Project name', `<input id="name" name="name" value="${esc(name)}" maxlength="60" required autofocus autocomplete="off">`), field('engine', 'Database engine', `<div><select id="engine" name="engine">${options}</select>${about}</div>`)], '<button class="btn go" data-busy="Creating…">Create project</button><a class="btn" href="/">Cancel</a>')}</div>`,
     css,
     true
   )

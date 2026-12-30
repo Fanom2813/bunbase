@@ -15,7 +15,7 @@ import { dumpSql, importProject, RESTORE_FILE } from '../node/native/dump.js'
 import { createNativeEngine } from '../node/native/engine.js'
 import { loadSupabaseProject } from '../node/project.js'
 import { findAvailablePort, serve } from '../node/server.js'
-import { removeServerLock, writeServerLock } from '../node/server-lock.js'
+import { readServerLock, removeServerLock, writeServerLock } from '../node/server-lock.js'
 import { isNetworkExposed } from '../security.js'
 import { S3StorageDriver, s3StorageFromEnv } from '../storage/s3-driver.js'
 import { SplitStorageDriver } from '../storage/storage-places.js'
@@ -395,8 +395,12 @@ export async function runProject(opts: CliOptions): Promise<void> {
           reload = again
         }
         if (push.apply && result.changes.length) {
-          reload = undefined
-          setTimeout(again, 200) // once this is answered
+          // the exposed schemas and the row cap are read again while serving (watchApiSettings), as Supabase applies them: no restart
+          if (result.changes.every((c) => c.name === 'api.schemas' || c.name === 'api.max_rows')) keepPushedConfig(opts.dir)
+          else {
+            reload = undefined
+            setTimeout(again, 200) // once this is answered
+          }
         }
         return result
       },
@@ -433,6 +437,8 @@ export async function runProject(opts: CliOptions): Promise<void> {
   }
 
   if (opts.command === 'status') {
+    const live = readServerLock(opts.dir)
+    console.log(live ? `server: running on http://${live.host === '0.0.0.0' ? '127.0.0.1' : live.host}:${live.port} (pid ${live.pid})` : 'server: not running')
     const applied = await backend.db.listAppliedMigrations()
     if (applied.length === 0) console.log('no migrations applied')
     for (const m of applied) console.log(`${m.version}  ${m.name ?? ''}`)

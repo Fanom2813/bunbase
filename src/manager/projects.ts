@@ -8,7 +8,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createOwnSecret } from '../cli/own-secret.js'
 import { randomBytes } from '../crypto.js'
-import { defaultEngine } from '../default-engine.js'
+import { defaultEngine, nativeSupported, type EngineName } from '../default-engine.js'
 import { IS_BINARY } from '../node/engine-packages.js'
 import { findAvailablePort } from '../node/server.js'
 import { readServerLock } from '../node/server-lock.js'
@@ -25,6 +25,8 @@ export interface Project {
   domain?: string
   /** the app's address, where links in emails lead */
   siteUrl?: string
+  /** the database engine this project was made with; the manager's own default for one made before this was asked */
+  engine?: EngineName
 }
 
 export interface Settings {
@@ -164,7 +166,14 @@ export class Projects {
     if (host === this.settings.managerDomain && except !== '') throw new ManagerError(`${host} is the address of this manager.`)
   }
 
-  create(input: string): Project {
+  /** The engines this computer can run, the best first: what the New project page offers. */
+  engines(): EngineName[] {
+    return nativeSupported({ platform: process.platform, arch: process.arch }) ? ['native', 'wasm'] : ['wasm']
+  }
+
+  create(input: string, engineName = ''): Project {
+    const engine = engineName === '' ? this.engine : this.engines().find((e) => e === engineName)
+    if (!engine) throw new ManagerError(`The ${engineName} engine cannot run on this computer. Choose another.`)
     const name = input.trim()
     if (!name) throw new ManagerError('Give the project a name.')
     if (name.length > 60) throw new ManagerError('A name can have 60 characters at most.')
@@ -175,7 +184,7 @@ export class Projects {
     const dir = this.dir(ref)
     mkdirSync(join(dir, 'supabase', 'migrations'), { recursive: true })
     createOwnSecret(dir, join(dir, '.bunbase', 'pgdata'))
-    const project: Project = { ref, name, port: this.nextPort(), createdAt: new Date().toISOString(), paused: false }
+    const project: Project = { ref, name, port: this.nextPort(), createdAt: new Date().toISOString(), paused: false, engine }
     this.settings.projects.push(project)
     this.save()
     void this.start(ref)
@@ -223,7 +232,7 @@ export class Projects {
       const logFile = join(this.dir(ref), '.bunbase', 'server.log')
       writeFileSync(logFile, '', { mode: 0o600 })
       const startedAt = Date.now()
-      const child = Bun.spawn([...this.command, 'start', '--dir', this.dir(ref), '--host', '127.0.0.1', '--port', String(p.port), '--engine', this.engine], {
+      const child = Bun.spawn([...this.command, 'start', '--dir', this.dir(ref), '--host', '127.0.0.1', '--port', String(p.port), '--engine', p.engine ?? this.engine], {
         cwd: this.dir(ref),
         env: this.env(p),
         stdin: 'ignore',

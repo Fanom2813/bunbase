@@ -8,7 +8,7 @@ bunbase
 
 This opens the manager in your browser, at [http://127.0.0.1:54320](http://127.0.0.1:54320). The first visit sets a password, and
 needs the link that `bunbase` prints: run it again to see the link once more. Then press
-**New project** and give it a name: it gets its own PostgreSQL database, users, files and API keys, and opens in Studio.
+**New project** and give it a name: it gets its own PostgreSQL database, users, files and API keys, and opens in Studio. Choose its database engine there: **Native PostgreSQL** (the default where it can run: fastest, all extensions) or **WebAssembly (PGlite)** (PostgreSQL inside the project process, nothing to install, slower, one connection). A project keeps the engine it was made with.
 
 - **Each project is a Bunbase of its own**, with its own process and database. Apps talk to it directly, so the manager costs no
   speed, and a crash stays in one project, which is started again by itself.

@@ -20,8 +20,8 @@ import { freePort, freshFetch } from './helpers.js'
  * - pgmem: `migrate` reported success against its own throwaway in-memory database,
  *   leaving the running server untouched. A no-op that claimed to have worked.
  *
- * `db reset` still refuses: it deletes the data directory, which is not something to
- * do under a live server whatever the engine.
+ * `db reset` asks the live server to wipe itself and start again in place, whatever the engine:
+ * no second process ever deletes a data directory that a server holds.
  */
 const CLI = join(process.cwd(), 'src', 'cli.ts')
 const BUILT = existsSync(CLI)
@@ -108,11 +108,13 @@ for (const engine of ['wasm', 'pgmem'] as const) {
       expect(out).toContain('tags')
     })
 
-    it('db reset still refuses, since it deletes the data directory', { timeout: 120000 }, () => {
-      const out = failing(dir, engine, 'db', 'reset')
-      expect(out).not.toBe('__SUCCEEDED__')
-      expect(out).toContain('Cannot run db reset')
-      expect(out).toContain(engine)
+    it('db reset has the running server wipe itself and start again', { timeout: 180000 }, async () => {
+      const out = ok(dir, engine, 'db', 'reset')
+      expect(out).toContain('reset complete')
+      for (let i = 0; i < 120; i++) {
+        if ((await freshFetch(`http://127.0.0.1:${port}/rest/v1/`).catch(() => null))?.status) break
+        await new Promise((r) => setTimeout(r, 500))
+      }
     })
 
     it('leaves the running server serving', { timeout: 120000 }, async () => {

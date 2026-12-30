@@ -174,6 +174,7 @@ export async function runViaServer(opts: CliOptions): Promise<boolean> {
 
   if (opts.command === 'status') {
     console.log(note)
+    console.log(`server: running on http://${lock.host === '0.0.0.0' ? '127.0.0.1' : lock.host}:${lock.port} (pid ${lock.pid})`)
     const { migrations, failed } = await callRunningServer<{
       migrations: { version: string; name: string | null }[]
       failed?: { name: string; error: string } | null
