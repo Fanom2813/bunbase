@@ -61,7 +61,9 @@ select pgmq.send('jobs', '{"id": 1}'::jsonb);
 
 Same API (`vault.create_secret`, `vault.decrypted_secrets`). Encryption key differs:
 
-- Default: derived from the JWT secret, with a warning. Set your own: `createBackend({ vaultKey: '...' })`.
+- A new project makes its own random key, kept in `.bunbase/vault-key` (mode 600), apart from the JWT secret, as Supabase keeps its root key
+  apart. Set your own with `BUNBASE_VAULT_KEY` (or `VAULT_ENC_KEY`, as self-hosted Supabase). A project made before this keeps the key
+  derived from its JWT secret, so its secrets still open (embedders: `createBackend({ vaultKey })`).
 - Native engine: stored in `bunbase_vault.key` beside the data directory (mode 600), not in the database. So a direct `psql`
   connection has Vault too, and the key is not in backups of the data directory.
 

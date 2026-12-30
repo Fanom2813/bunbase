@@ -86,6 +86,28 @@ entry wins on a clash.
 
 **WhatsApp.** `options: { channel: 'whatsapp' }` works only with Twilio or Twilio Verify as the provider.
 
+## Your own SMS or mail service, no code
+
+For a service Supabase has no block for. One HTTP request, described in `config.toml`; any 2xx answer is a delivery. Values are
+escaped for the body (JSON or form), and `env(NAME)` works inside header values.
+
+```toml
+[auth.sms.http]
+enabled = true
+url = "https://sms.example.com/v1/send"
+body = '{"to": "{{ .Phone }}", "text": "{{ .Message }}"}'   # also {{ .PhoneDigits }}, {{ .Code }}; JSON if it starts with { or [, else a form
+[auth.sms.http.headers]
+Authorization = "Bearer env(MY_SMS_KEY)"
+
+[auth.email.http]
+url = "https://mail.example.com/send"
+from = "App <noreply@example.com>"
+body = '{"from": "{{ .From }}", "to": "{{ .To }}", "subject": "{{ .Subject }}", "html": "{{ .Html }}", "text": "{{ .Text }}"}'
+```
+
+`method` (default POST) and `content_type` can be set. The `send_sms` / `send_email` hooks still win; `[auth.email.http]` comes
+before SMTP and Resend. Not given a provider, mail goes to the dev inbox and a text fails.
+
 ## Live settings
 
 | Change | Applies |

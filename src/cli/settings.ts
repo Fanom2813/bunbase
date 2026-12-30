@@ -3,6 +3,7 @@ import { ConfigError } from '../node/config-toml.js'
 import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import type { JWK } from 'jose'
+import { HttpMailer, HttpSmsSender, validateHttpProvider } from '../auth/http-provider.js'
 import { ResendMailer } from '../auth/resend.js'
 import { parseTestOtpEnv } from '../auth/sms.js'
 import type { loadProjectConfig } from '../node/load-config.js'
@@ -15,6 +16,18 @@ import type { WebhookConfig } from '../webhooks/service.js'
 type ProjectConfig = ReturnType<typeof loadProjectConfig>
 
 /** Who sends this project's auth email, and how the start-up summary says so. */
+/** `[auth.sms.http]`: the project's own SMS service, when it has one switched on. */
+export function httpSmsSender(cfg: ProjectConfig): HttpSmsSender | undefined {
+  const c = cfg.auth.smsHttp
+  if (!c?.url || c.enabled === false) return undefined
+  try {
+    validateHttpProvider({ url: c.url }, 'auth.sms.http')
+  } catch (e) {
+    throw new ConfigError((e as Error).message)
+  }
+  return new HttpSmsSender({ ...c, url: c.url })
+}
+
 export function mailSettings(cfg: ProjectConfig) {
   // Outgoing auth email. With BUNBASE_RESEND_API_KEY set, mail goes out through
   // Resend and the dev /inbox is not mounted (it is unauthenticated and would
@@ -73,13 +86,24 @@ export function mailSettings(cfg: ProjectConfig) {
           senderName: process.env.BUNBASE_SMTP_SENDER_NAME,
         }
       : undefined
-  const useProjectSmtp = !sendEmailHook && !!smtpCfg?.host && smtpCfg.enabled !== false
+  // [auth.email.http] is the project's own, as smtp is, and goes first of the transports
+  const httpCfg = cfg.auth.emailHttp
+  const useHttp = !sendEmailHook && !!httpCfg?.url && httpCfg.enabled !== false
+  const useProjectSmtp = !sendEmailHook && !useHttp && !!smtpCfg?.host && smtpCfg.enabled !== false
   const resendApiKey = process.env.BUNBASE_RESEND_API_KEY
   const mailFrom = process.env.BUNBASE_MAIL_FROM
   const resendEndpoint = process.env.BUNBASE_RESEND_ENDPOINT || undefined
   let mailer: Mailer | undefined
   let mailDescription = sendEmailHook ? `send-email hook \u2192 ${new URL(sendEmailHook.uri).host}` : ''
-  if (useProjectSmtp) {
+  if (useHttp) {
+    try {
+      validateHttpProvider({ url: httpCfg!.url! }, 'auth.email.http')
+    } catch (e) {
+      throw new ConfigError((e as Error).message)
+    }
+    mailer = new HttpMailer({ ...httpCfg!, url: httpCfg!.url! })
+    mailDescription = `HTTP ${new URL(httpCfg!.url!.replace(/\{\{[^}]*\}\}/g, 'x')).host}`
+  } else if (useProjectSmtp) {
     try {
       const m = new SmtpMailer({
         host: smtpCfg!.host!,
@@ -111,7 +135,7 @@ export function mailSettings(cfg: ProjectConfig) {
           'Fix the platform SMTP settings and restart to enable it.'
       )
     }
-  } else if (resendApiKey && !sendEmailHook) {
+  } else if (resendApiKey && !sendEmailHook && !useHttp) {
     if (!mailFrom) {
       throw new ConfigError('BUNBASE_RESEND_API_KEY is set but BUNBASE_MAIL_FROM is not (e.g. "My App <noreply@example.com>")')
     }

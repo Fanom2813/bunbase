@@ -29,9 +29,20 @@ Kept in memory and reset on restart: the last 1,000 requests, and the last 2,000
 
 ## Not in Bunbase
 
-- The AI assistant, log drains, analytics, the vector buckets page.
+- Log drains, analytics, the vector buckets page.
 - Hosted-platform pages: billing, branches, backups, read replicas.
 - Studio does not run on the `memory` (pg-mem) engine.
+
+## AI assistant (your own key)
+
+Works once you give it a model; nothing is sent anywhere before that. Studio sends the names of your tables and columns with
+the question, never rows. It answers in chat, and names SQL snippets. It has no tools (it does not run SQL by itself).
+
+```bash
+OPENAI_API_KEY=sk-... bunbase start                                    # OpenAI (BUNBASE_AI_MODEL=gpt-4.1-mini by default)
+BUNBASE_AI_BASE_URL=http://127.0.0.1:11434/v1 BUNBASE_AI_MODEL=llama3 bunbase start   # any OpenAI-compatible service, no key needed for Ollama
+ANTHROPIC_API_KEY=... bunbase start                                    # Anthropic (BUNBASE_AI_PROVIDER=anthropic if OpenAI's is also set)
+```
 
 ## Extensions page
 

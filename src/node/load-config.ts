@@ -138,6 +138,10 @@ export interface AuthConfig {
   signingKeysPath?: string
   /** `[auth.sms] template`: the text body, with `{{ .Code }}` for the OTP. */
   smsTemplate?: string
+  /** `[auth.sms.http]`: your own SMS service, as one HTTP request (see auth/http-provider.ts) */
+  smsHttp?: { enabled?: boolean; url?: string; method?: string; body?: string; contentType?: string; headers?: Record<string, string> }
+  /** `[auth.email.http]`: your own mail service, the same way, with `from` for the sender */
+  emailHttp?: { enabled?: boolean; url?: string; method?: string; body?: string; contentType?: string; headers?: Record<string, string>; from?: string }
   /** `[auth.sms.twilio_verify | messagebird | textlocal | vonage]`: the first that is enabled, where Twilio is not */
   smsProvider?: { name: 'twilio_verify' | 'messagebird' | 'textlocal' | 'vonage'; settings: Record<string, string> }
   /**
@@ -280,6 +284,10 @@ function readAuth(root: ConfigTable, env: NodeJS.ProcessEnv): AuthConfig {
 
   const smtp = readSmtp(root)
   if (smtp) out.smtp = smtp
+  const emailHttp = readHttpProvider(root, 'auth.email.http', env)
+  if (emailHttp) out.emailHttp = emailHttp
+  const smsHttp = readHttpProvider(root, 'auth.sms.http', env)
+  if (smsHttp) out.smsHttp = smsHttp
   if (!getBool(tableAt(root, 'auth.sms.twilio'), 'enabled'))
     for (const name of ['twilio_verify', 'messagebird', 'textlocal', 'vonage'] as const) {
       const t = tableAt(root, `auth.sms.${name}`)
@@ -334,6 +342,22 @@ function readAuth(root: ConfigTable, env: NodeJS.ProcessEnv): AuthConfig {
   if (inactivity !== undefined) out.sessionInactivitySeconds = inactivity
 
   return out
+}
+
+/** `[auth.sms.http]` / `[auth.email.http]`: ours, for a service that Supabase has no block for. */
+function readHttpProvider(root: ConfigTable, path: string, env: NodeJS.ProcessEnv): (NonNullable<AuthConfig['smsHttp']> & { from?: string }) | undefined {
+  const t = tableAt(root, path)
+  if (!t) return undefined
+  const out: NonNullable<AuthConfig['emailHttp']> = {}
+  const enabled = getBool(t, 'enabled')
+  if (enabled !== undefined) out.enabled = enabled
+  for (const [key, field] of [['url', 'url'], ['method', 'method'], ['body', 'body'], ['content_type', 'contentType'], ['from', 'from']] as const) {
+    const v = getString(t, key)
+    if (v !== undefined) (out as Record<string, string>)[field] = v
+  }
+  const headers = tableAt(t, 'headers')
+  if (headers) out.headers = Object.fromEntries([...headers.values].flatMap(([k, v]) => (typeof v === 'string' ? [[k, v.replace(/env\((\w+)\)/g, (_m, name: string) => env[name] ?? '')]] : [])))
+  return Object.keys(out).length ? out : undefined
 }
 
 /**

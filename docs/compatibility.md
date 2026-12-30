@@ -18,12 +18,13 @@ Anything not listed here works as in Supabase. Details: [database](database.md),
 | pg_cron | In-process; UTC; only while Bunbase runs | Keep the server up for jobs |
 | pg_net (`net.*`) | Link-local addresses (169.254.x.x, fe80::) are refused; everything else, localhost included, works | Nothing |
 | pgmq | Subset: no partitioned or unlogged queues, no message headers | Use plain queues |
-| Vault key | Default derived from the JWT secret | `createBackend({ vaultKey })` in production |
+| Vault key | A new project has its own random key in `.bunbase/vault-key` (0600); an older one keeps the key derived from the JWT secret | `BUNBASE_VAULT_KEY` (or `VAULT_ENC_KEY`) to set your own |
 | Direct Postgres | TCP port only on native; random password | `.bunbase/db-password`, port 54322 |
 | Realtime limits | Set in `[realtime]` | `private_only`, `max_channels_per_client`, `max_concurrent_users` |
 | Studio | Login is the service_role key off this computer | Set `login = true` behind a proxy |
 | Studio logs | In memory, last 1,000 requests | Ship logs elsewhere |
-| Studio pages | No AI assistant, log drains, analytics, billing, branches | Not available here |
-| Auth mail / SMS | Dev inbox unless `mailer` / `smsSender` is given to `createBackend` | Pass your own sender in code |
+| Studio assistant | Needs your own key; text answers, no tools | `OPENAI_API_KEY`, `BUNBASE_AI_BASE_URL` or `ANTHROPIC_API_KEY` |
+| Studio pages | No log drains, analytics, billing, branches | Not available here |
+| Auth mail / SMS | Dev inbox (as Supabase's local Inbucket) until a provider is set; SMS fails until one is | Any service, no code: `[auth.sms.http]`, `[auth.email.http]` (see auth.md) |
 | Config changes | `[api]` schemas and `max_rows` apply live; everything else needs a restart | Restart after other `config.toml` edits |
 | Live settings | Function files, function `.env` and secrets, storage quota | No restart needed |

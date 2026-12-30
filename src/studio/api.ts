@@ -11,6 +11,7 @@ import { jsonResponse } from '../http.js'
 import { generateTypes, type BunbaseBackend } from '../index.js'
 import { LINTS_SQL } from './lints-sql.js'
 import { StudioLogs } from './logs.js'
+import { aiFromEnv, chatMessages, complete as aiComplete, deltas as aiDeltas, schemaSummary, SYSTEM as aiSystem, uiStream } from './ai.js'
 import { handleMcp } from './mcp.js'
 import { Snippets, StudioError } from './snippets.js'
 import { runReadOnly, runStudioSql, type StudioSqlResult } from './sql.js'
@@ -65,6 +66,8 @@ export class StudioApi {
   private db: { host: string; port: number; name: string; user: string }
 
   private info = PROJECT
+  /** the model and key of the project's owner, from the environment (src/studio/ai.ts) */
+  private ai = aiFromEnv()
 
   constructor(
     private backend: BunbaseBackend,
@@ -249,11 +252,39 @@ export class StudioApi {
       case 'GET /get-s3-keys':
         return json({ accessKey: this.backend.s3?.accessKeyId, secretKey: this.backend.s3?.secretAccessKey })
       case 'GET /ai/sql/check-api-key':
-        return json({ hasKey: false })
+        return json({ hasKey: !!this.ai })
+      case 'POST /ai/sql/title-v2':
+        return this.aiTitle(await body())
+      case 'POST /ai/sql/generate-v4':
+        return this.aiChat(await body(), req.signal)
       case 'POST /edge-functions/test':
         return this.testFunction(await body(), apiUrl)
     }
     return undefined
+  }
+
+  private noAi() {
+    return json({ error: 'No AI service is set. Set OPENAI_API_KEY (or BUNBASE_AI_BASE_URL, or ANTHROPIC_API_KEY) and start again.' }, 400)
+  }
+
+  private async aiTitle(b: Body): Promise<Response> {
+    if (!this.ai) return this.noAi()
+    if (typeof b.sql !== 'string' || !b.sql.trim()) return json({ error: 'SQL query is required' }, 400)
+    try {
+      const text = await aiComplete(this.ai, 'Reply with JSON only: {"title": "...", "description": "..."}. The title is short; leave out the words SQL, Postgres, Query and Database. The description says why the table was made or what the query does.', [{ role: 'user', content: b.sql.slice(0, 20_000) }])
+      const parsed = JSON.parse(/\{[\s\S]*\}/.exec(text)?.[0] ?? '{}')
+      return json({ title: String(parsed.title ?? 'Untitled query'), description: String(parsed.description ?? '') })
+    } catch (e) {
+      return json({ error: `There was an error generating the snippet title: ${(e as Error).message}` }, 500)
+    }
+  }
+
+  private async aiChat(b: Body, signal: AbortSignal): Promise<Response> {
+    if (!this.ai) return this.noAi()
+    const messages = chatMessages(b.messages)
+    if (messages.length === 0) return json({ error: 'Invalid request body' }, 400)
+    const schema = await schemaSummary((sql) => this.backend.db.engine.query(sql) as never).catch(() => '')
+    return uiStream(aiDeltas(this.ai, aiSystem(schema), messages, signal))
   }
 
   // ── /platform/projects/{ref}/… ───────────────────────────────────────

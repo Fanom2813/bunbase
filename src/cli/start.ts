@@ -23,12 +23,13 @@ import { PROJECT, StudioApi, type StudioApiOptions } from '../studio/api.js'
 import { isLoopback, startStudio, type RunningStudio } from '../studio/server.js'
 import { BUNBASE_VERSION, type BucketSeed } from '../types.js'
 import { startAgain } from './again.js'
+import { projectVaultKey } from './vault-key.js'
 import { CONFIG_CHANGED_TEXT, configChanged, pendingMigrations, pendingMigrationsText, rememberConfig, watchForgotten } from './pending.js'
 import { accessToken, databasePassword, makeAccessToken } from './access.js'
 import { resolveDataDir, storagePlaces, usesS3, type CliOptions } from './options.js'
 import { createOwnSecret } from './own-secret.js'
 import { openNativeForReading, refuseIfUnshareableServer, runViaServer } from './running-server.js'
-import { cdnFromEnv, emailTemplateFiles, jwtSigningKeys, loadWebhooks, mailSettings, parseQuotaEnv, s3SettingsFromEnv, smsSettings } from './settings.js'
+import { cdnFromEnv, emailTemplateFiles, jwtSigningKeys, httpSmsSender, loadWebhooks, mailSettings, parseQuotaEnv, s3SettingsFromEnv, smsSettings } from './settings.js'
 import { printUpdateNotice } from './update-notice.js'
 
 /** Where uploaded files are kept: this machine's disk, S3 storage, or some buckets in each. */
@@ -218,6 +219,8 @@ export async function runProject(opts: CliOptions): Promise<void> {
   const readOnlyCommand = opts.command === 'migrate' || opts.command === 'status'
 
   if (opts.command === 'start' && opts.engine === 'native' && !opts.databaseUrl) await restoreArchive(opts, dataDir!)
+  // before the engine makes the data directory: only a project that has none yet gets a key of its own
+  const vaultKey = opts.command === 'start' ? projectVaultKey(opts.dir, dataDir) : undefined
 
   if (readOnlyCommand) {
     if (await runViaServer(opts)) return
@@ -317,6 +320,7 @@ export async function runProject(opts: CliOptions): Promise<void> {
     databaseUrl: opts.databaseUrl,
     dataDir: opts.engine === 'native' ? undefined : dataDir,
     jwtSecret: opts.jwtSecret,
+    vaultKey,
     stableApiKeys: opts.secretFrom === 'own',
     mailer,
     emailTemplates,
@@ -349,6 +353,7 @@ export async function runProject(opts: CliOptions): Promise<void> {
     authSettings: { ...cfg.auth.settings, smsTwilio, smsTestOtp },
     smsApiUrl,
     smsProvider: cfg.auth.smsProvider,
+    smsSender: httpSmsSender(cfg),
     smsTemplate: cfg.auth.smsTemplate,
     authRateLimits: cfg.auth.rateLimits,
     sessionTimeboxSeconds: cfg.auth.sessionTimeboxSeconds,
