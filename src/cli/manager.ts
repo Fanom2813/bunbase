@@ -9,7 +9,7 @@ import { ConfigError } from '../node/config-toml.js'
 import { ensurePostgres } from '../node/native/engine.js'
 import { findAvailablePort } from '../node/server.js'
 import { isNetworkExposed } from '../security.js'
-import { BUNBASE_VERSION } from '../types.js'
+import { BUNBASE_BUILD, BUNBASE_VERSION } from '../types.js'
 import type { CliOptions } from './options.js'
 import { printUpdateNotice } from './update-notice.js'
 
@@ -48,7 +48,7 @@ export async function manage(opts: CliOptions): Promise<void> {
   const first = !projects.settings.password
   // (with a password set, the link for the first one leads to the login)
   writeFileSync(lock, first ? manager.setupUrl : manager.url, { mode: 0o600 })
-  console.log(`\n  bunbase ${BUNBASE_VERSION}\n\n    Open: ${first ? manager.setupUrl : manager.url}\n    Data: ${home}\n`)
+  console.log(`\n  bunbase ${BUNBASE_BUILD}\n\n    Open: ${first ? manager.setupUrl : manager.url}\n    Data: ${home}\n`)
   if (first && isNetworkExposed(opts.host)) console.log("    From another computer, put this server's address in place of localhost.\n")
   openBrowser(first ? manager.setupUrl : manager.url)
 

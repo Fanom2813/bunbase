@@ -24,6 +24,9 @@ An ordinary push publishes nothing. A release is made when a version tag, such a
 | `feat: sign in with a passkey` | `0.1.0` → `0.1.1` | `1.0.0` → `1.1.0` |
 | `feat!: functions are plain Bun code` (may break projects) | `0.1.0` → `0.2.0` | `1.0.0` → `2.0.0` |
 
+Between two releases the number moves with each commit: a binary built from the project says `0.1.0+4.a9e1d57`, the 4th commit after
+`0.1.0`. `bunbase --version` and the manager show it.
+
 The biggest change decides. `docs:`, `test:`, `chore:` and the like stay out of the changelog.
 
 Never delete or move a published tag: the single binary downloads pgvector from its own.

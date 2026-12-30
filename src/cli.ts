@@ -21,7 +21,7 @@ import { ConfigError } from './node/config-toml.js'
 import { checkDeployToken, deployFunctions, newFunction } from './node/deploy-functions.js'
 import { loadProjectConfig } from './node/load-config.js'
 import { loadSupabaseProject } from './node/project.js'
-import { BUNBASE_VERSION } from './types.js'
+import { BUNBASE_BUILD } from './types.js'
 
 async function genTypes(opts: CliOptions): Promise<void> {
   // `bunbase gen types [typescript]` - emit a Supabase-shaped Database type to stdout
@@ -105,7 +105,7 @@ async function start(opts: CliOptions): Promise<void> {
 const COMMANDS: Record<string, Command> = { manager: manage, start, engine: engineCommand, migrate: runProject, status: runProject, storage: storageSync, db, inspect, gen: genTypes, functions, keys }
 
 async function main(): Promise<void> {
-  if (['--version', '-v', 'version'].includes(process.argv[2])) return console.log(BUNBASE_VERSION)
+  if (['--version', '-v', 'version'].includes(process.argv[2])) return console.log(BUNBASE_BUILD)
   const opts = parseArgs(process.argv.slice(2))
   if (!Object.hasOwn(COMMANDS, opts.command)) {
     console.error(`unknown command: ${opts.command}`)

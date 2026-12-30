@@ -338,6 +338,8 @@ export const DEFAULT_JWT_SECRET = 'super-secret-jwt-token-with-at-least-32-chara
  * test/version.test.ts fails when the two differ.
  */
 export const BUNBASE_VERSION = '0.1.0'
+/** The version to show: with the commits since that release, in a binary built between two (scripts/build-number.sh). */
+export const BUNBASE_BUILD = BUNBASE_VERSION + (process.env.BUNBASE_BUILD ?? '')
 
 /** Per-request execution context derived from apikey/Authorization headers. */
 export interface RequestContext {
