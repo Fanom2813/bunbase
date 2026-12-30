@@ -46,7 +46,14 @@ const JSON_TYPE = 'Json'
  * them into the Supabase-shaped type text ready to write to a .d.ts.
  */
 export async function generateTypes(db: Database, schemas: string | string[] = 'public'): Promise<string> {
-  const list = [...new Set(Array.isArray(schemas) ? schemas : [schemas])]
+  let list = [...new Set(Array.isArray(schemas) ? schemas : [schemas])]
+  // `*` is every schema that holds the project's own things: not Postgres's, and not Bunbase's bookkeeping
+  if (list.includes('*')) {
+    const { rows } = await db.query<{ nspname: string }>(
+      `select nspname from pg_namespace where nspname !~ '^pg_' and nspname not in ('information_schema', 'bunbase', 'supabase_migrations') order by nspname = 'public' desc, nspname`
+    )
+    list = rows.map((r) => r.nspname)
+  }
   const blocks: string[] = []
   for (const schema of list.length > 0 ? list : ['public']) blocks.push(await schemaBlock(db, schema))
   return `export type Json =

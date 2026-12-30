@@ -31,9 +31,9 @@ import { BUNBASE_BUILD } from './types.js'
 async function genTypes(opts: CliOptions): Promise<void> {
   // `bunbase gen types [typescript]` - emit a Supabase-shaped Database type to stdout
   if (opts.positionals[0] === 'signing-key' || opts.positionals[0] === 'bearer-jwt') return genKey(opts)
-  // As Supabase: --schema a,b,c, else the schemas the project exposes through its API
+  // As Supabase: --schema a,b,c (ours too: --all), else the schemas the project exposes through its API
   const asked = (opts.schema ?? '').split(',').map((x) => x.trim()).filter(Boolean)
-  const schemas = asked.length > 0 ? asked : (loadProjectConfig(opts.dir).api.schemas ?? ['public'])
+  const schemas = opts.all ? ['*'] : asked.length > 0 ? asked : (loadProjectConfig(opts.dir).api.schemas ?? ['public'])
   if (opts.linked) return void process.stdout.write(await linkedTypes(opts, schemas))
   const project = await loadSupabaseProject(opts.dir)
   const backend = await createBackend({

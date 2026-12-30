@@ -270,7 +270,7 @@ Commands, for one project in a folder of its own:
   status     list applied migrations
   version    print the version of bunbase
   keys       print anon and service_role keys (--s3: the S3 access key, secret and region instead)
-  gen types  print a TypeScript Database type for the current schema (--linked: the linked project's)
+  gen types  print a TypeScript Database type for the schemas the API exposes (--schema a,b, or --all; --linked: the linked project's)
   engine     show the project's database engine
   engine install <native|wasm|memory>
              download an engine and use it for this project

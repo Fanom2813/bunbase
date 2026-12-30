@@ -54,6 +54,10 @@ describe('gen types', () => {
     expect(both).toContain('things: {')
     expect(both).toContain('make_thing: {')
     expect((await generateTypes(backend.db, ['extra'])).includes('  public: {')).toBe(false)
+    const all = await generateTypes(backend.db, '*')
+    expect(all).toContain('  public: {')
+    expect(all).toContain('  extra: {')
+    expect(all).not.toContain('  bunbase: {')
   })
 
   it('emits a Database type with Tables/Views/Functions/Enums', () => {
