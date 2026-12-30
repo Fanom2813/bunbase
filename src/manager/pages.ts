@@ -102,6 +102,9 @@ const frame = (title: string, body: string, css?: string, narrow = false): strin
     css
   )
 
+/** A project's settings: in Studio, which only opens while the project runs. */
+export const settingsPath = (p: { ref: string; state: State }): string => (p.state === 'running' ? `/project/${p.ref}/settings/general` : `/projects/${p.ref}`)
+
 const STATES: Record<State, string> = { running: 'Running', starting: 'Starting…', stopping: 'Stopping…', paused: 'Paused', failed: 'Not running' }
 
 const action = (ref: string, what: string, label: string, busy: string, about = ''): string =>
@@ -123,7 +126,7 @@ const actions = (p: ProjectView): string => {
 
 export function projectsPage(projects: ProjectView[], states: string, css?: string, notice?: Notice): string {
   const card = (p: ProjectView) => `<li class="project">
-<h2>${p.state === 'running' ? `<a href="/project/${p.ref}">${esc(p.name)}</a>` : esc(p.name)}</h2><a class="quiet" href="/projects/${p.ref}" aria-label="Settings of ${esc(p.name)}">Settings</a>
+<h2>${p.state === 'running' ? `<a href="/project/${p.ref}">${esc(p.name)}</a>` : esc(p.name)}</h2><a class="quiet" href="${settingsPath(p)}" aria-label="Settings of ${esc(p.name)}">Settings</a>
 <p class="address">${esc(p.url)}</p><div class="foot"><span class="state ${p.state}">${STATES[p.state]}</span>${actions(p)}</div></li>`
   const list = projects.length
     ? `<ul class="projects">${projects.map(card).join('')}</ul>`
@@ -142,6 +145,7 @@ export function newPage(css?: string, name = '', error?: string): string {
 
 const between = (what: string, control: string): string => `<div class="between"><div>${what}</div>${control}</div>`
 
+/** For a project that does not run. While it does, its settings are in Studio. */
 export function projectPage(p: ProjectView, proxy: ProxyStatus, states: string, css?: string, notice?: Notice): string {
   const at = `/projects/${p.ref}`
   const taken = p.hosts.filter((h) => proxy.taken.includes(h))
@@ -160,7 +164,7 @@ export function projectPage(p: ProjectView, proxy: ProxyStatus, states: string, 
   const input = (id: string, value: unknown, more: string) => `<input id="${id}" name="${id}" value="${esc(value)}" ${more}>`
   return frame(
     p.name,
-    `<div data-states="${esc(states)}"><div class="row head"><div><h1>${esc(p.name)}</h1><p class="state ${p.state}" style="margin-top:4px">${STATES[p.state]}</p></div><div class="row">${p.state === 'running' ? `<a class="btn go" href="/project/${p.ref}">Open in Studio</a>` : p.state === 'paused' ? action(p.ref, 'resume', 'Resume', 'Starting…') : ''}</div></div>${note(notice)}
+    `<div data-states="${esc(states)}"><div class="row head"><div><h1>${esc(p.name)}</h1><p class="state ${p.state}" style="margin-top:4px">${STATES[p.state]}</p></div><div class="row">${p.state === 'paused' ? action(p.ref, 'resume', 'Resume', 'Starting…') : p.state === 'failed' ? action(p.ref, 'restart', 'Try again', 'Starting…') : ''}</div></div>${note(notice)}
 ${p.error && p.state === 'failed' ? `<p class="notice bad">${esc(p.error)}</p>` : ''}</div>
 ${section('Address', 'What your app uses as the Supabase URL.', `<div class="panel">${parts(field('url', 'API URL', `<div class="copy"><input id="url" class="code" readonly value="${esc(p.url)}"><button type="button" class="btn" data-copy="${esc(p.url)}">Copy</button></div>`), front, ...(proxy.automatic || p.domain ? addresses : []))}</div>`)}
 ${section(

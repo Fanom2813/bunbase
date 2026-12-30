@@ -13,6 +13,7 @@ import { dirname, join } from 'node:path'
 import { sha256Hex } from '../crypto.js'
 import { CONNECT_MODULE, CONNECT_REPLACED } from './connect.js'
 import { HELP_REPLACED } from './help.js'
+import { ADDRESSES_MODULE, PROJECT_SETTINGS_REPLACED } from './project-settings.js'
 import { REFRESH_MODULE, REFRESH_REPLACED } from './refresh.js'
 import { StudioPack, writePack } from './pack.js'
 import { LOADER_PARTS, loaderStyle, LOGO_LAYERS, LOGO_PNG, LOGO_SVG, LOGO_TOP, wordmark } from './logo.js'
@@ -24,7 +25,7 @@ export const STUDIO_RELEASE = '2026.12.21-sha-0ceff90'
 const LAYER = 'sha256:86bb55d9b64a528c47582ac08fa9a3e255fb7b1925af56d443a9ebf27ceb4271'
 const PUBLIC_DIR = 'app/apps/studio/.output/public/'
 /** Raise when `customize` changes, so cached packs are rebuilt. */
-const REVISION = 16
+const REVISION = 17
 
 const PACK_NAME = `studio-${STUDIO_RELEASE}-${REVISION}.pack`
 
@@ -52,7 +53,7 @@ const CHANGED = 'Changed by Bunbase: name, logo and colors. See /THIRD_PARTY_NOT
  * Supabase's name and logo are its trademarks, which its license does not give away: Studio carries Bunbase's own. What
  * stays is text that speaks about Supabase itself (its client libraries, its CLI, who wrote an integration).
  */
-const REPLACED: { in: RegExp; from: RegExp; to: string }[] = [
+const REPLACED: { in: RegExp; from: RegExp; to: string | ((...found: any[]) => string) }[] = [
   { in: /^_shell\.html$/, from: /<title>Supabase<\/title>/g, to: '<title>Bunbase</title>' },
   { in: /^assets\/.*\.js$/, from: /"app:title":null/g, to: '"app:title":"Bunbase"' },
   { in: /^_shell\.html$|^assets\/.*\.js$/, from: /\bSupabase Studio\b/g, to: 'Bunbase Studio' },
@@ -90,6 +91,7 @@ const REPLACED: { in: RegExp; from: RegExp; to: string }[] = [
   ...CONNECT_REPLACED,
   ...HELP_REPLACED,
   ...REFRESH_REPLACED,
+  ...PROJECT_SETTINGS_REPLACED,
 ]
 
 /** Pictures of Supabase's own logo, by what they become. The icon beside its client library stays: it stands for that library. */
@@ -132,7 +134,7 @@ function rebrand(files: Map<string, Uint8Array>): void {
     let text = before
     REPLACED.forEach((r, i) => {
       if (!r.in.test(path)) return
-      const after = text.replace(r.from, r.to)
+      const after = text.replace(r.from, r.to as string)
       if (after !== text) hits[i]++
       text = after
     })
@@ -168,6 +170,7 @@ async function customize(files: Map<string, Uint8Array>): Promise<void> {
   rebrand(files)
   files.set('assets/bunbase-connect.js', Buffer.from(CONNECT_MODULE))
   files.set('assets/bunbase-refresh.js', Buffer.from(REFRESH_MODULE))
+  files.set('assets/bunbase-addresses.js', Buffer.from(ADDRESSES_MODULE))
   versionAssets(files)
   files.set('THIRD_PARTY_NOTICES.txt', await Bun.file(join(import.meta.dirname, '../../THIRD_PARTY_NOTICES.md')).bytes())
 }

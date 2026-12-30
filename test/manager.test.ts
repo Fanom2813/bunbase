@@ -223,7 +223,36 @@ describe('manager', () => {
     expect(projects.apiUrl(projects.get('my-shop')!)).toBe('https://api.shop.invalid')
     expect(await inbox()).not.toBe(200)
     await call('/projects/my-shop-2/save', { name: 'Other', domain: 'api.shop.invalid' })
-    expect(await (await call('/projects/my-shop-2')).text()).toContain('already belongs to the project Shop')
+    expect(await (await call('/')).text()).toContain('already belongs to the project Shop')
+  })
+
+  it("has a running project's settings in Studio, whose page can change them", { timeout: 60_000 }, async () => {
+    const at = '/api/platform/projects/my-shop'
+    const ask = (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) =>
+      fetch(manager.url + at + path, { method, headers: { cookie, 'content-type': 'application/json', ...headers }, body: body && JSON.stringify(body) })
+    expect((await call('/projects/my-shop')).headers.get('location')).toBe('/project/my-shop/settings/general')
+    expect((await call('/project/my-shop/settings/general')).headers.has('location')).toBe(false)
+
+    expect((await ask('PATCH', '', { name: '' })).status).toBe(400)
+    expect(await (await ask('PATCH', '', { name: 'Corner Shop' })).json()).toMatchObject({ ref: 'my-shop', name: 'Corner Shop' })
+    expect((await (await ask('GET', '')).json()).name).toBe('Corner Shop')
+    expect(projects.get('my-shop')!.domain).toBe('api.shop.invalid')
+
+    expect(await (await ask('PATCH', '/addresses', { domain: 'not a name' })).json()).toHaveProperty('message')
+    expect(await (await ask('PATCH', '/addresses', { domain: '', siteUrl: 'https://shop.invalid/' })).json()).toMatchObject({ domain: '', siteUrl: 'https://shop.invalid', notice: { ok: true } })
+    expect((await ask('POST', '/addresses/check', { host: 'elsewhere.invalid' })).status).toBe(400)
+
+    expect((await ask('POST', '/restart', {})).status).toBe(201)
+    expect(projects.state('my-shop').state).toBe('running')
+    for (const [method, path] of [['DELETE', ''], ['POST', '/pause'], ['PATCH', '/addresses']]) {
+      expect((await ask(method, path, {}, { cookie: '' })).status).toBe(401)
+      expect((await ask(method, path, {}, { origin: 'https://evil.invalid' })).status).toBe(403)
+    }
+    expect((await ask('POST', '/pause')).status).toBe(201)
+    expect((await call('/project/my-shop/settings/general')).headers.get('location')).toBe('/projects/my-shop')
+    expect(await (await call('/projects/my-shop')).text()).toContain('Paused')
+    await call('/projects/my-shop/resume', {})
+    await until('running')
   })
 
   it('deletes only when the name is typed', { timeout: 60_000 }, async () => {

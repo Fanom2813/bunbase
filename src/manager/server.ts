@@ -6,7 +6,7 @@ import { ORG, PROJECT } from '../studio/api.js'
 import { openStudio } from '../studio/release.js'
 import type { StudioPack } from '../studio/pack.js'
 import { isCrossOrigin, isLoopback, SECURITY, studioPages } from '../studio/server.js'
-import { enterPage, newPage, projectPage, projectsPage, restartPage, serverPage, type Notice, type ProjectView } from './pages.js'
+import { enterPage, newPage, projectPage, projectsPage, restartPage, serverPage, settingsPath, type Notice, type ProjectView } from './pages.js'
 import { hostName, isLocalName, ManagerError, type Project, type Projects } from './projects.js'
 import { checkAddress, type Proxy, type Site } from './proxy.js'
 
@@ -17,10 +17,10 @@ const TRIES = 10
 const WINDOW = 10 * 60_000
 
 /**
- * Runs before Studio's own code. Its pages for organizations, and for a project's name and domain, are made for
- * Supabase's hosted service: their addresses open the manager's pages instead. (`default` is what Studio's logo leads to.) An ended login leads to the login page.
+ * Runs before Studio's own code. Its pages for organizations are made for Supabase's hosted service:
+ * their addresses open the manager's pages instead. (`default` is what Studio's logo leads to.) An ended login leads to the login page.
  */
-const INJECT = `<script>(()=>{const own=p=>{let m;return p==='/'||/^\\/(org|organizations|projects|project\\/default)(\\/|$)/.test(p)?'/':/^\\/new(\\/|$)/.test(p)?'/new':(m=/^\\/project\\/([^/]+)\\/settings\\/general/.exec(p))?'/projects/'+m[1]:''};
+const INJECT = `<script>window.bunbaseManager=1;(()=>{const own=p=>p==='/'||/^\\/(org|organizations|projects|project\\/default)(\\/|$)/.test(p)?'/':/^\\/new(\\/|$)/.test(p)?'/new':'';
 for(const k of ['pushState','replaceState']){const f=history[k];history[k]=function(s,t,u){const to=u==null?'':own(new URL(u,location.href).pathname);if(to)return location.assign(to);return f.apply(this,arguments)}}
 const get=window.fetch;window.fetch=async(...a)=>{const r=await get(...a);if(r.status===401&&r.headers.get('x-bunbase-login'))location.assign('/login?next='+encodeURIComponent(location.pathname));return r}})()</script>`
 
@@ -164,7 +164,40 @@ export function startManager(opts: ManagerOptions): RunningManager {
     }
     if (url.pathname === '/manager/states') return new Response(states(), { headers: { 'cache-control': 'no-store' } })
     const p = projects.get(/^\/projects\/([^/]+)$/.exec(url.pathname)?.[1] ?? '')
-    return p && html(projectPage(view(p), proxy.status, states(), css, notice()))
+    if (!p) return
+    const at = settingsPath(view(p))
+    return at === url.pathname ? html(projectPage(view(p), proxy.status, states(), css, notice())) : redirect(at)
+  }
+
+  /** Changes what is given, and says how that went. New addresses start the project again; a name alone does not cut off its apps. */
+  async function change(p: Project, to: { name?: string; domain?: string; siteUrl?: string }): Promise<Notice> {
+    const next: Partial<Project> = {}
+    if (to.name !== undefined) {
+      next.name = to.name.trim()
+      if (!next.name || next.name.length > 60) throw new ManagerError('The name needs 1 to 60 characters.')
+    }
+    if (to.domain !== undefined) {
+      next.domain = to.domain.trim() ? hostName(to.domain.trim()) : undefined
+      if (next.domain) projects.refuseTaken(next.domain, p.ref)
+    }
+    if (to.siteUrl !== undefined) {
+      const site = to.siteUrl.trim() ? URL.parse(to.siteUrl.trim()) : null
+      if (to.siteUrl.trim() && !(site && /^https?:$/.test(site.protocol))) throw new ManagerError("Your app's address must start with https:// or http://.")
+      next.siteUrl = site?.href.replace(/\/$/, '')
+    }
+    const checks = next.domain && next.domain !== p.domain
+    const moves = ('domain' in next && next.domain !== p.domain) || ('siteUrl' in next && next.siteUrl !== p.siteUrl)
+    Object.assign(p, next)
+    projects.save()
+    if (!moves) return { ok: true, text: 'Saved.' }
+    await projects.restart(p.ref)
+    await connect()
+    return checks && !p.paused ? await check(next.domain!) : { ok: true, text: 'Saved.' }
+  }
+  async function checkProject(p: Project, name: string): Promise<Notice> {
+    if (!projects.hosts(p).includes(name)) throw new ManagerError('That is not an address of this project.')
+    if (p.paused) throw new ManagerError('The project is paused. Resume it first.')
+    return check(name)
   }
 
   /** What a form asks for. Returns where to go next, and what to say there. */
@@ -228,24 +261,10 @@ export function startManager(opts: ManagerOptions): RunningManager {
       case 'restart':
         void projects.restart(ref)
         return { to: '/' }
-      case 'check': {
-        if (!projects.hosts(p).includes(field('host'))) throw new ManagerError('That is not an address of this project.')
-        if (p.paused) throw new ManagerError('The project is paused. Resume it first.')
-        return { to: here, say: await check(field('host')) }
-      }
-      case 'save': {
-        const name = field('name')
-        if (!name || name.length > 60) throw new ManagerError('The name needs 1 to 60 characters.')
-        const domain = field('domain') ? hostName(field('domain')) : undefined
-        if (domain) projects.refuseTaken(domain, ref)
-        const site = field('siteUrl') ? URL.parse(field('siteUrl')) : null
-        if (field('siteUrl') && !(site && /^https?:$/.test(site.protocol))) throw new ManagerError("Your app's address must start with https:// or http://.")
-        Object.assign(p, { name, domain, siteUrl: site?.href.replace(/\/$/, '') })
-        projects.save()
-        await projects.restart(ref)
-        await connect()
-        return { to: here, say: domain && !p.paused ? await check(domain) : { ok: true, text: 'Saved.' } }
-      }
+      case 'check':
+        return { to: here, say: await checkProject(p, field('host')) }
+      case 'save':
+        return { to: here, say: await change(p, { name: field('name'), domain: field('domain'), siteUrl: field('siteUrl') }) }
       case 'delete':
         if (field('confirm') !== ref) throw new ManagerError(`Nothing was deleted: type ${ref} to confirm.`)
         await projects.remove(ref)
@@ -257,6 +276,86 @@ export function startManager(opts: ManagerOptions): RunningManager {
 
   // ── Studio ───────────────────────────────────────────────────────────
 
+  const addresses = (p: Project) => {
+    const { kind, automatic, taken } = proxy.status
+    const inUse = projects.hosts(p).filter((h) => taken.includes(h))
+    return {
+      url: projects.apiUrl(p),
+      domain: p.domain ?? '',
+      siteUrl: p.siteUrl ?? '',
+      hosts: automatic || p.domain ? projects.hosts(p).map((host) => ({ host, url: `${isLocalName(host) ? 'http' : 'https'}://${host}` })) : [],
+      hint: !automatic
+        ? 'For a name of its own it needs Caddy or nginx in front, which is not connected yet.'
+        : inUse.length
+          ? `${inUse.join(', ')} is already served by something else in your ${kind} setup, so it was left as it is.`
+          : '',
+    }
+  }
+
+  async function toProject(req: Request, p: Project, path: string, encoded = true): Promise<Response> {
+    const headers = new Headers({ authorization: `Bearer ${await projects.serviceKey(p.ref)}` })
+    for (const name of ['accept', 'accept-encoding', 'content-type', 'mcp-session-id', 'mcp-protocol-version']) {
+      const value = req.headers.get(name)
+      if (value && (encoded || name !== 'accept-encoding')) headers.set(name, value)
+    }
+    return fetch(`http://127.0.0.1:${p.port + 2}${path}`, {
+      method: req.method,
+      headers,
+      body: req.body,
+      redirect: 'manual',
+      signal: req.signal,
+      decompress: false,
+    } as RequestInit).then((r) => new Response(r.body, r))
+  }
+
+  /** What Studio's page Project Settings > General asks of a project, where only the manager can do it. */
+  async function projectApi(req: Request, p: Project, path: string): Promise<Response | undefined> {
+    const call = `${req.method} ${path}`
+    const body = async (): Promise<Record<string, unknown>> => {
+      const given: unknown = await req.json().catch(() => null)
+      return given && typeof given === 'object' ? (given as Record<string, unknown>) : {}
+    }
+    const text = (v: unknown) => (typeof v === 'string' ? v : undefined)
+    try {
+      switch (call) {
+        case 'GET ': {
+          if (projects.state(p.ref).state !== 'running') return
+          // (it learns a new name at its next start)
+          const res = await toProject(req, p, `/api/platform/projects/${p.ref}`, false)
+          return res.ok ? Response.json({ ...((await res.json()) as object), name: p.name }) : res
+        }
+        case 'PATCH ':
+          await change(p, { name: text((await body()).name) ?? '' })
+          return Response.json({ id: 1, ref: p.ref, name: p.name })
+        case 'DELETE ':
+          await projects.remove(p.ref)
+          await connect()
+          return Response.json({ id: 1, ref: p.ref, name: p.name })
+        case 'POST /restart': {
+          await projects.restart(p.ref)
+          const { state, error } = projects.state(p.ref)
+          return state === 'running' ? new Response(null, { status: 201 }) : Response.json({ message: error ?? 'It does not start.' }, { status: 500 })
+        }
+        case 'POST /pause':
+          await projects.pause(p.ref)
+          return new Response(null, { status: 201 })
+        case 'GET /addresses':
+          await connect()
+          return Response.json(addresses(p))
+        case 'PATCH /addresses': {
+          const { domain, siteUrl } = await body()
+          const notice = await change(p, { domain: text(domain), siteUrl: text(siteUrl) })
+          return Response.json({ ...addresses(p), notice })
+        }
+        case 'POST /addresses/check':
+          return Response.json(await checkProject(p, text((await body()).host) ?? ''))
+      }
+    } catch (e) {
+      if (!(e instanceof ManagerError)) throw e
+      return Response.json({ message: e.message }, { status: 400 })
+    }
+  }
+
   /** Studio's API of one project is answered by that project. Calls that name none come from one of its pages. */
   async function studioApi(req: Request, url: URL): Promise<Response> {
     const path = url.pathname.slice('/api'.length)
@@ -267,20 +366,10 @@ export function startManager(opts: ManagerOptions): RunningManager {
     const ref = inPath ?? /^\/project\/([^/]+)/.exec(from)?.[1] ?? url.searchParams.get('project') ?? ''
     const p = projects.get(ref)
     if (!p) return Response.json({ message: 'There is no such project' }, { status: 404 })
+    const mine = inPath && path.startsWith(`/platform/projects/${ref}`) ? await projectApi(req, p, path.slice(`/platform/projects/${ref}`.length)) : undefined
+    if (mine) return mine
     if (projects.state(ref).state !== 'running') return Response.json({ message: `${p.name} is not running` }, { status: 503 })
-    const headers = new Headers({ authorization: `Bearer ${await projects.serviceKey(ref)}` })
-    for (const name of ['accept', 'accept-encoding', 'content-type', 'mcp-session-id', 'mcp-protocol-version']) {
-      const value = req.headers.get(name)
-      if (value) headers.set(name, value)
-    }
-    return fetch(`http://127.0.0.1:${p.port + 2}${url.pathname}${url.search}`, {
-      method: req.method,
-      headers,
-      body: req.body,
-      redirect: 'manual',
-      signal: req.signal,
-      decompress: false,
-    } as RequestInit).then((r) => new Response(r.body, r))
+    return toProject(req, p, url.pathname + url.search)
   }
 
   // ── requests ─────────────────────────────────────────────────────────
@@ -377,7 +466,6 @@ export function startManager(opts: ManagerOptions): RunningManager {
     if (path.startsWith('/new/')) return redirect('/new')
     const ref = /^\/project\/([^/]+)/.exec(path)?.[1]
     if (ref && projects.state(ref).state !== 'running') return redirect(projects.get(ref) ? `/projects/${ref}` : '/')
-    if (ref && path.startsWith(`/project/${ref}/settings/general`)) return redirect(`/projects/${ref}`)
     return studio(req, url)
   }
 

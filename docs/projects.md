@@ -13,6 +13,7 @@ needs the link that `bunbase` prints: run it again to see the link once more. Th
 - **Each project is a Bunbase of its own**, with its own process and database. Apps talk to it directly, so the manager costs no
   speed, and a crash stays in one project, which is started again by itself.
 - **Pause**, on the project's card or in its settings, stops a project and frees the memory it uses. Its data stays; its API and scheduled jobs stop until you resume it.
+- **A project's settings** are in Studio, under *Project Settings*: its name, addresses, restart, pause and delete.
 - **Everything is in `~/.bunbase`** (another place: `BUNBASE_HOME`). Back it up. A project is a normal project folder, in
   `~/.bunbase/projects/<name>`, so the other commands work there: `bunbase migrate --dir ~/.bunbase/projects/shop`.
 - **Restart Bunbase**, in *Server settings*, starts it and its projects again. Press it after an update: that page says when a new version is installed.
