@@ -83,6 +83,8 @@ export interface BunbaseBackend {
   fetch: (req: Request, url?: URL) => Promise<Response>
   /** The database engine wrapper - run raw SQL, inspect schema, apply migrations. */
   db: Database
+  /** The Data API: its exposed schemas can change while serving. */
+  rest: RestHandler
   /** Realtime (Postgres CDC → WebSocket) engine backing supabase.channel(). */
   realtime: RealtimeEngine
   /** Edge-function registry/dispatcher backing supabase.functions.invoke(). */
@@ -386,6 +388,7 @@ export async function createBackend(config: BackendConfig = {}): Promise<Bunbase
   return {
     fetch,
     db,
+    rest,
     realtime,
     functions,
     webhooks,

@@ -1,5 +1,5 @@
 /** `bunbase start`, and `migrate`, `status` and `storage sync`, which open the project the same way. */
-import { existsSync } from 'node:fs'
+import { existsSync, watch } from 'node:fs'
 import { mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createBackend, createPgmemEngine, type BunbaseBackend } from '../index.js'
@@ -112,6 +112,35 @@ async function freeDatabasePort(port: number): Promise<number | undefined> {
 const managed = process.env.BUNBASE_PROJECT_REF ? { ref: process.env.BUNBASE_PROJECT_REF, name: process.env.BUNBASE_PROJECT_NAME ?? process.env.BUNBASE_PROJECT_REF } : undefined
 
 /** Studio beside the API; null when it could not start, which must not take the API down. */
+/**
+ * [api] schemas and max_rows of supabase/config.toml, applied while serving: a migration that makes a schema and
+ * the line that exposes it are then enough, with no restart (on Supabase these are settings that PostgREST reloads).
+ */
+function watchApiSettings(dir: string, now: { schemas?: string[]; maxRows?: number }, apply: (api: { schemas?: string[]; maxRows?: number }) => void): void {
+  const folder = join(dir, 'supabase')
+  if (!existsSync(folder)) return
+  let known = JSON.stringify([now.schemas, now.maxRows])
+  let soon: ReturnType<typeof setTimeout> | undefined
+  const watcher = watch(folder, (_event, file) => {
+    if (file && file !== 'config.toml') return
+    clearTimeout(soon)
+    soon = setTimeout(() => {
+      try {
+        const api = loadProjectConfig(dir).api
+        const text = JSON.stringify([api.schemas, api.maxRows])
+        if (text === known) return
+        known = text
+        apply(api)
+        console.log(`  config.toml: the API now exposes ${(api.schemas?.length ? api.schemas : ['public']).join(', ')}`)
+      } catch (e) {
+        console.warn(`  warning: config.toml was not read, so the API settings stay as they are: ${(e as Error).message}`)
+      }
+    }, 150)
+  })
+  watcher.unref()
+  watcher.on('error', () => {})
+}
+
 function openStudio(backend: BunbaseBackend, opts: CliOptions, cfg: ReturnType<typeof loadProjectConfig>, at: { port: number; siteUrl: string; apiExternalUrl: string }, shared: StudioApiOptions): RunningStudio | null {
   // as in Supabase, two after the API's port
   const studioPort = (managed ? undefined : cfg.studio.port) ?? at.port + 2
@@ -424,6 +453,11 @@ export async function runProject(opts: CliOptions): Promise<void> {
   })
   const server = await serve(backend, { port, host: opts.host })
   functions.watch(readSecrets)
+  watchApiSettings(opts.dir, cfg.api, (api) => {
+    backend.rest.setApi(api)
+    studioOptions.dbSchemas = api.schemas
+    studioOptions.maxRows = api.maxRows
+  })
   studio = cfg.studio.enabled || managed ? openStudio(backend, opts, cfg, { port, siteUrl, apiExternalUrl }, studioOptions) : null
   served = backend
   // the port and the database are ours, so no other server is receiving into this folder
@@ -481,7 +515,7 @@ ${
   // advertise nothing themselves (wasm, pgmem). The native engine is discoverable
   // through postgres's own postmaster.pid, but writing it for every engine keeps
   // one answer to "is a server up?".
-  writeServerLock(opts.dir, { engine: opts.engine, host: opts.host, port })
+  writeServerLock(opts.dir, { engine: opts.engine, host: opts.host, port, canReset: !opts.databaseUrl })
 
   // Fired after the server is already serving and deliberately not awaited, so a
   // slow or unreachable registry delays nothing.
@@ -507,6 +541,16 @@ ${
     await close()
     if (!stopped) startAgain({}, ['--port', String(port)])
   }
+  // `bunbase db reset` while this serves: wipe what it keeps and start again in place, so nothing has to be stopped by hand
+  process.on('SIGUSR2', async () => {
+    if (opts.databaseUrl) return // somebody else's database is not ours to wipe
+    console.log('\nreset asked for: wiping the database and storage…')
+    stopped = true
+    await close()
+    if (dataDir && !opts.memory) await rm(dataDir, { recursive: true, force: true })
+    await rm(opts.storageDir, { recursive: true, force: true })
+    startAgain({}, ['--port', String(port)])
+  })
   // it serves, so the settings that were pushed last are fine
   keepPushedConfig(opts.dir)
   // A hard exit (uncaught crash) would otherwise leave the marker behind; readers

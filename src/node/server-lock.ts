@@ -31,6 +31,8 @@ export interface ServerLock {
   port: number
   /** ISO timestamp, for a human reading the file */
   startedAt: string
+  /** this server wipes and rebuilds its own data when sent SIGUSR2 (an older one would die of it, so it is only sent when this is set) */
+  canReset?: boolean
 }
 
 function lockPath(projectDir: string): string {
@@ -84,6 +86,7 @@ export function readServerLock(projectDir: string): ServerLock | null {
       host: typeof parsed.host === 'string' && parsed.host ? parsed.host : '127.0.0.1',
       port: typeof parsed.port === 'number' ? parsed.port : 0,
       startedAt: typeof parsed.startedAt === 'string' ? parsed.startedAt : '',
+      canReset: parsed.canReset === true,
     }
   } catch {
     return null // unreadable or truncated - treat as no server rather than wedging

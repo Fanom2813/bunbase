@@ -19,6 +19,7 @@ import { createNativeEngine } from '../node/native/engine.js'
 import { loadSupabaseProject } from '../node/project.js'
 import { REMOTE_PATH, type PushResult, type RemoteMigration, type RemoteProject } from '../node/remote.js'
 import type { MigrationFile } from '../types.js'
+import { BUNBASE_BUILD } from '../types.js'
 import { makeAccessToken } from './access.js'
 import type { CliOptions } from './options.js'
 import { migrationRepair } from './remote.js'
@@ -79,6 +80,9 @@ export async function ask(link: Pick<Link, 'url' | 'token'>, path: string, body?
   if (res.status >= 300 && res.status < 400) throw new ConfigError(`${link.url} leads to ${res.headers.get('location')}: link that address instead.`)
   const message = ((await res.json().catch(() => null)) as { message?: string } | null)?.message
   if (res.status === 401 && message) throw new ConfigError(`${link.url} does not accept this access token. Studio shows the right one under Connect > CLI; then run bunbase link again.`)
+  if (res.status === 404 && message?.includes('is it older than yours')) {
+    throw new ConfigError(`${link.url} is served by an older Bunbase than this one (${BUNBASE_BUILD}): ${message.replace(/ does not have that.*/, '')}. Restart Bunbase (the manager's Server page has a Restart button, or stop and start the project) and run this again.`)
+  }
   throw new ConfigError(`${link.url} answered ${res.status}: ${message ?? 'is it a Bunbase project?'}`)
 }
 

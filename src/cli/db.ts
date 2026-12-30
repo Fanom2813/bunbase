@@ -11,7 +11,7 @@ import { createNativeEngine } from '../node/native/engine.js'
 import { loadSupabaseProject } from '../node/project.js'
 import { linkedDiff, linkedPull, readLink } from './link.js'
 import { resolveDataDir, storagePlaces, usesS3, type CliOptions } from './options.js'
-import { openNativeForReading, refuseIfServerRunning, refuseIfUnshareableServer, runViaServer } from './running-server.js'
+import { openNativeForReading, refuseIfServerRunning, resetRunningServer, refuseIfUnshareableServer, runViaServer } from './running-server.js'
 import { jwtSigningKeys } from './settings.js'
 
 /** The project's database, and where to build the one its migrations make. */
@@ -140,6 +140,7 @@ export async function dbReset(opts: CliOptions): Promise<void> {
   const dataDir = resolveDataDir(opts)
   // Checked before anything is deleted: the wipe would take postmaster.pid with
   // it, which is the lock that should have prevented a second cluster here.
+  if (await resetRunningServer(opts)) return
   refuseIfServerRunning(dataDir, 'db reset')
   refuseIfUnshareableServer(opts, 'db reset')
   const storageDir = opts.storageDir || join(opts.dir, '.bunbase', 'storage')

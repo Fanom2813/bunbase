@@ -65,6 +65,12 @@ export class PostgrestHandler {
     }
   }
 
+  /** The exposed schemas and row cap changed in config.toml: the next request reads the catalog again with them. */
+  setApi(o: { schemas: string[]; maxRows?: number }): void {
+    this.base = { ...this.base, schemas: o.schemas, maxRows: o.maxRows }
+    this.caches.clear()
+  }
+
   /** The schema cache, read again after the schema or the settings changed. */
   async cache(also = ''): Promise<RestCache> {
     if (!this.listening) {

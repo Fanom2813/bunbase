@@ -14,9 +14,9 @@ import { freePort, freshFetch } from './helpers.js'
  * now attach to the running postmaster over the socket it advertises in its own
  * pid file.
  *
- * `db reset` is the opposite case and must refuse: its wipe removes
- * postmaster.pid, the lock that should have prevented a second cluster on the
- * path, so it used to succeed and leave the running server serving
+ * `db reset` asks the running server to wipe itself and start again in place: its wipe
+ * removes postmaster.pid, the lock that should have prevented a second cluster on the
+ * path, so a second process doing it left the running server serving
  * `connection closed` with its database deleted underneath - while reporting
  * success.
  */
@@ -114,13 +114,11 @@ describe.skipIf(!BUILT || !NATIVE_SUPPORTED)('cli against a running server', () 
     expect(combined).not.toContain('already exists')
   })
 
-  it('db reset refuses rather than deleting the running server’s data', { timeout: 120000 }, () => {
-    const out = runExpectingFailure('db', 'reset')
-    expect(out).not.toBe('__SUCCEEDED__')
-    expect(out).toContain('running server')
-
-    // the cluster is untouched and the server still answers
+  it('db reset makes the running server wipe itself and start again, with nothing left stopped', { timeout: 180000 }, async () => {
+    const out = run('db', 'reset')
+    expect(out).toContain('reset complete')
     expect(existsSync(join(dir, '.bunbase', 'pgdata', 'PG_VERSION'))).toBe(true)
+    expect(await waitForServer()).toBe(true)
   })
 
   it('the server is still healthy after all of that', { timeout: 120000 }, async () => {

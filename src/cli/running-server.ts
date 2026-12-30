@@ -203,3 +203,27 @@ export async function runViaServer(opts: CliOptions): Promise<boolean> {
 
   return false
 }
+
+/**
+ * `db reset` on a project that is being served: the server wipes itself and starts again in place (SIGUSR2),
+ * which is what `supabase db reset` does with the stack running. Returns false when this server cannot, e.g. one
+ * of an older version, and the caller then refuses as before.
+ */
+export async function resetRunningServer(opts: CliOptions): Promise<boolean> {
+  if (opts.databaseUrl) return false
+  const lock = readServerLock(opts.dir)
+  if (!lock?.canReset) return false
+  console.log(`  the server on port ${lock.port} (pid ${lock.pid}) wipes its data and starts again`)
+  process.kill(lock.pid, 'SIGUSR2')
+  const until = Date.now() + 180_000
+  while (Date.now() < until) {
+    await new Promise((r) => setTimeout(r, 300))
+    const now = readServerLock(opts.dir)
+    if (now && now.startedAt !== lock.startedAt) {
+      console.log(`  reset complete - the server is up again on port ${now.port}; the migrations and seed of this folder are applied`)
+      return true
+    }
+  }
+  console.error(`\n  \u2716 The server did not come back within 3 minutes; see its own log.\n`)
+  process.exit(1)
+}
