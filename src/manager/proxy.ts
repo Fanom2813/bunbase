@@ -152,8 +152,13 @@ work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 # "conf <path>" is read for what it includes, "path <path>" is only looked at
 printf '%s\\n' "path $SELF" "path $NGINX" "path $FILE" "conf $MAIN" > "$work/todo"; : > "$work/seen"
 add() { grep -Fqx -- "$1" "$work/seen" || { printf '%s\\n' "$1" >> "$work/seen"; printf '%s\\n' "$1" >> "$work/next"; }; }
-# what follows a directive, wherever it stands: read with and without comments, as rather a path too many than one missed
-named() { { cat "$2"; echo; sed -E 's/(^|[[:space:];{}])#.*/\\1/' "$2"; } | tr -s '[:space:];{}' '\\n' | tr -d "\\"'" | awk -v names=" $1 " 'before { print } { before = index(names, " " $0 " ") }'; }
+# What follows a directive, wherever it stands: read with and without comments, as rather a path too many than one missed.
+# "!" stands for a path that is not plain (spaces, escapes), and for directives that make root's nginx load other code.
+named() { { cat "$2"; echo; sed -E 's/(^|[[:space:];{}])#.*/\\1/' "$2"; } | tr -s '[:space:];{}' '\\n' | awk -v name="$1" -v q="'" '
+  before { a = substr($0, 1, 1); z = substr($0, length($0)); if (index($0, "\\\\") || ((a == q || a == "\\"") && (length($0) < 2 || z != a))) print "!"; else { gsub("[\\"" q "]", ""); print } }
+  { gsub("[\\"" q "]", ""); before = $0 == name }
+  /^(perl_|lua_package_|init_by_lua|passenger_)/ { print "!" }'; }
+unclear() { echo "$1 loads code or files in a way that cannot be checked, so nginx cannot be run as root for Bunbase" >&2; exit 3; }
 while [ -s "$work/todo" ]; do
   : > "$work/next"
   while read -r what path; do
@@ -169,13 +174,13 @@ while [ -s "$work/todo" ]; do
     if [ "$what" = conf ] && [ -f "$path" ] && [ -r "$path" ]; then
       named include "$path" > "$work/names"
       while read -r name; do
-        case "$name" in /*) ;; *) name="$(dirname "$MAIN")/$name" ;; esac
+        case "$name" in !) unclear "$path" ;; /*) ;; *) name="$(dirname "$MAIN")/$name" ;; esac
         for found in $name; do add "conf $found"; done
       done < "$work/names"
-      # (what else root's own nginx process loads as code)
-      named 'load_module perl_modules perl_require init_by_lua_file' "$path" > "$work/names"
+      named load_module "$path" > "$work/names"
       while read -r name; do
-        case "$name" in /*) add "path $name" ;; *) add "path $PREFIX/$name"; add "path $(dirname "$MAIN")/$name" ;; esac
+        case "$name" in !) unclear "$path" ;; /*) ;; *) name="$PREFIX/$name" ;; esac
+        add "path $name"
       done < "$work/names"
     fi
   done < "$work/todo"

@@ -91,6 +91,12 @@ it("changes root's nginx only to a setup it writes itself, and puts back one tha
   symlinkSync('../elsewhere/site', join(dir, 'sites/site'))
   for (const p of [nginx, helper, main, dir, 'sites', 'modules', 'modules/a.so', 'elsewhere', 'elsewhere/site', 'elsewhere/part']) loose(p.startsWith('/') ? p : join(dir, p))
   expect(check().exitCode).toBe(0)
+  const plain = readFileSync(main, 'utf8')
+  for (const odd of [`include "${dir}/a b/x";`, "include 'x;y';", 'include a\\ b;', 'http{perl_require x.pm;}', '"init_by_lua_file" x.lua;', "lua_package_path '/x/?.lua;;';"]) {
+    writeFileSync(main, `${plain}\n${odd}`)
+    expect(check().stderr.toString(), odd).toContain('cannot be checked')
+  }
+  writeFileSync(main, plain)
   chmodSync(main, 0o777)
   expect(send('a.com 2001 plain\n')).toBe(3)
   expect(readFileSync(file, 'utf8')).toBe(good)
