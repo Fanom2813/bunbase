@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js'
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
+import { PGMQ_SQL } from '../src/db/emulated.js'
 import { createBackend, cronMatches, CronService, type BunbaseBackend } from '../src/index.js'
 
 let backend: BunbaseBackend
@@ -47,6 +48,19 @@ describe('pgmq: send_batch, set_vt, read_with_poll, metrics, batch delete and ar
     expect(none.error).toBeNull()
     expect((none.data as any[]).length).toBe(0)
     expect(Date.now() - t).toBeGreaterThanOrEqual(900)
+  })
+})
+
+describe('pgmq: functions added to a project that has the older ones', () => {
+  it('get the rights of the one they extend, not the default of every role', async () => {
+    const db = backend.db.engine
+    // a project from before: send is closed to everyone but service_role, and send_batch is not there yet
+    await db.exec('drop function pgmq.send_batch(text, jsonb[], integer); revoke all on function pgmq.send(text, jsonb, integer) from public; grant execute on function pgmq.send(text, jsonb, integer) to service_role')
+    await db.exec(PGMQ_SQL)
+    const acl = (await db.query<{ who: string[] }>(`select array_agg(coalesce(nullif(a.grantee, 0)::regrole::text, 'public') order by 1) as who
+      from pg_proc p, aclexplode(p.proacl) a where p.proname = 'send_batch' and p.pronamespace = 'pgmq'::regnamespace and a.privilege_type = 'EXECUTE'`)).rows[0]
+    expect(acl?.who).not.toContain('public')
+    expect(acl?.who).toContain('service_role')
   })
 })
 

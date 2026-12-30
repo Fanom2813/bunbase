@@ -6,6 +6,7 @@
  * background worker. No C extension, works on the wasm and native engines.
  */
 import type { Database } from '../db/database.js'
+import { privateHost } from './address.js'
 import { IntervalLoop } from '../loop.js'
 import { onWakeup, SAFETY_POLL_MS } from '../db/wakeup.js'
 
@@ -27,7 +28,7 @@ const MAX_REDIRECTS = 5
  * doing so would add a per-request lookup that can hang for 30s on an
  * unresolvable host. Returns an error string, or null when the URL is allowed.
  */
-export function blockedNetTarget(rawUrl: string): string | null {
+export function blockedNetTarget(rawUrl: string, allowPrivate = false): string | null {
   let u: URL
   try {
     u = new URL(rawUrl)
@@ -36,11 +37,16 @@ export function blockedNetTarget(rawUrl: string): string | null {
   }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return `unsupported scheme: ${u.protocol}`
   const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '')
-  // As pg_net on Supabase: this server's own address and a private network are fine to call (a cron job calling a function
-  // of this same project is the common case). Only link-local addresses stay closed: 169.254.169.254 is where a cloud host
-  // hands out its credentials, and nothing a project wants to call lives there.
-  // (also the other clouds' metadata addresses: AWS over IPv6, Alibaba, and the IPv4 one in its mapped and NAT64 spellings)
+  // The cloud metadata addresses (where a host hands out its credentials) are closed for everyone: the IPv4 one, link-local,
+  // AWS over IPv6, Alibaba, and those in their mapped and NAT64 spellings.
   if (/^169\.254\.\d+\.\d+$/.test(host) || host === '100.100.100.200' || /^fe[89ab][0-9a-f]:/.test(host) || /^fd00:ec2:/.test(host) || /^(?:::ffff:|64:ff9b::)(?:a9fe:[0-9a-f]+|6464:64c8)$/.test(host)) return `blocked host: ${host} (link-local or cloud metadata)`
+  // Webhooks and redirects may not reach this machine or a private network. `net.http_*` is asked for by the service role
+  // only, and may, as pg_net does on Supabase (a cron job calling a function of this same project is the common case).
+  if (!allowPrivate) {
+    if (host === 'localhost' || host.endsWith('.localhost')) return 'blocked host: localhost'
+    // addresses only: a name such as host.docker.internal is one a project may well call
+    if ((host === '' || host.includes(':') || /^[\d.]+$/.test(host)) && privateHost(host)) return `blocked host: ${host}`
+  }
   // Reject alternate numeric encodings of an IP that pass the literal checks but
   // still reach a real address - http://2130706433 and http://0x7f000001 both
   // connect to 127.0.0.1. A genuine DNS name contains a letter and is not
@@ -58,10 +64,11 @@ export function blockedNetTarget(rawUrl: string): string | null {
  * {@link blockedNetTarget} on each target. Throws with the block reason on a
  * rejected hop.
  */
-export async function guardedFetch(fetchImpl: typeof fetch, url: string, init: RequestInit = {}): Promise<Response> {
+export async function guardedFetch(fetchImpl: typeof fetch, url: string, init: RequestInit = {}, allowPrivate = false): Promise<Response> {
   let current = url
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    const blocked = blockedNetTarget(current)
+    // only the address that was asked for may be private; wherever it redirects to may not
+    const blocked = blockedNetTarget(current, allowPrivate && hop === 0)
     if (blocked) throw new Error(blocked)
     const res = await fetchImpl(current, { ...init, redirect: 'manual' })
     const location = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null
@@ -210,7 +217,7 @@ export class NetService {
         headers,
         body: hasBody ? row.body ?? undefined : undefined,
         signal: controller.signal,
-      })
+      }, true)
       status = res.status
       contentType = res.headers.get('content-type')
       respHeaders = Object.fromEntries(res.headers.entries())

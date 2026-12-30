@@ -209,6 +209,37 @@ begin
   end loop;
 end $pgmq$;
 
+-- A function added to a project that has the older ones gets the rights of the sibling it extends, not the default (every role may
+-- run it): the next step may turn it into SECURITY DEFINER, and that must not widen who can call it.
+do $$
+declare pair record; sibling aclitem[]; g record;
+begin
+  for pair in
+    select n.oid as new_oid, o.proacl as sibling_acl
+    from (values ('send_batch', 'send'), ('read_with_poll', 'read'), ('set_vt', 'read'), ('metrics', 'list_queues'), ('metrics_all', 'list_queues')) as m(new_name, old_name)
+    join pg_proc n on n.pronamespace = 'pgmq'::regnamespace and n.proname = m.new_name
+    join pg_proc o on o.pronamespace = 'pgmq'::regnamespace and o.proname = m.old_name
+    where n.proacl is null and o.proacl is not null
+  loop
+    execute format('revoke all on function %s from public', pair.new_oid::regprocedure);
+    for g in select grantee from aclexplode(pair.sibling_acl) where privilege_type = 'EXECUTE' loop
+      execute format('grant execute on function %s to %s', pair.new_oid::regprocedure, case when g.grantee = 0 then 'public' else quote_ident(pg_get_userbyid(g.grantee)) end);
+    end loop;
+  end loop;
+  -- the array forms of delete and archive: the same as the single-id ones
+  for pair in
+    select n.oid as new_oid, o.proacl as sibling_acl
+    from pg_proc n join pg_proc o on o.pronamespace = n.pronamespace and o.proname = n.proname and o.oid <> n.oid
+    where n.pronamespace = 'pgmq'::regnamespace and n.proname in ('delete', 'archive') and n.proargtypes::text like '%1016' and o.proargtypes::text not like '%1016'
+      and n.proacl is null and o.proacl is not null
+  loop
+    execute format('revoke all on function %s from public', pair.new_oid::regprocedure);
+    for g in select grantee from aclexplode(pair.sibling_acl) where privilege_type = 'EXECUTE' loop
+      execute format('grant execute on function %s to %s', pair.new_oid::regprocedure, case when g.grantee = 0 then 'public' else quote_ident(pg_get_userbyid(g.grantee)) end);
+    end loop;
+  end loop;
+end $$;
+
 do $$ begin
   if current_setting('bunbase.new_pgmq') = 'true' then
     grant execute on all functions in schema pgmq to service_role;

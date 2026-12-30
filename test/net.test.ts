@@ -83,7 +83,10 @@ describe('pg_net emulation (net.http_*)', () => {
   it('blocks SSRF targets (metadata / loopback / private / scheme)', () => {
     expect(blockedNetTarget('http://169.254.169.254/latest/meta-data/')).toBeTruthy()
     // this machine and private networks are allowed, as with pg_net on Supabase
-    for (const u of ['http://127.0.0.1:8080/', 'http://localhost/', 'http://10.0.0.5/', 'http://192.168.1.1/', 'http://[::1]/']) expect(blockedNetTarget(u), u).toBeNull()
+    for (const u of ['http://127.0.0.1:8080/', 'http://localhost/', 'http://10.0.0.5/', 'http://192.168.1.1/', 'http://[::1]/']) {
+      expect(blockedNetTarget(u, true), u).toBeNull()
+      expect(blockedNetTarget(u), u).toBeTruthy() // webhooks and redirect hops stay shut
+    }
     expect(blockedNetTarget('http://[fe80::1]/')).toBeTruthy()
     expect(blockedNetTarget('http://[::ffff:169.254.169.254]/')).toBeTruthy()
     expect(blockedNetTarget('file:///etc/passwd')).toBeTruthy()
@@ -122,14 +125,14 @@ describe('SSRF guard: encodings + redirect re-validation', () => {
   it('rejects alternate numeric IP encodings that reach loopback', () => {
     expect(blockedNetTarget('http://2852039166/')).toBeTruthy() // 169.254.169.254 as a decimal int
     expect(blockedNetTarget('http://0xa9fea9fe/')).toBeTruthy() // 169.254.169.254 as hex
-    expect(blockedNetTarget('http://2130706433/')).toBeNull() // 127.0.0.1: this machine is allowed
+    expect(blockedNetTarget('http://2130706433/', true)).toBeNull() // 127.0.0.1: this machine is allowed for net.http_*
     expect(blockedNetTarget('http://169.254.169.254/')).toBeTruthy() // literal metadata still caught
     expect(blockedNetTarget('http://93.184.216.34/')).toBeNull() // literal public IP allowed
     expect(blockedNetTarget('https://api.example.com/')).toBeNull() // real DNS name allowed
     for (const u of ['http://[::ffff:169.254.169.254]/', 'http://[fe80::1]/', 'http://169.254.0.7/', 'http://100.100.100.200/', 'http://[fd00:ec2::254]/', 'http://[64:ff9b::a9fe:a9fe]/']) {
       expect(blockedNetTarget(u), u).toBeTruthy()
     }
-    for (const u of ['http://[::ffff:127.0.0.1]/', 'http://localhost./', 'http://fd-shop.example.com/', 'http://fc.example.com/', 'http://host.docker.internal/', 'http://[2606:4700::1111]/']) {
+    for (const u of ['http://fd-shop.example.com/', 'http://fc.example.com/', 'http://host.docker.internal/', 'http://[2606:4700::1111]/']) {
       expect(blockedNetTarget(u), u).toBeNull()
     }
   })
@@ -152,6 +155,18 @@ describe('SSRF guard: encodings + redirect re-validation', () => {
     }
     await expect(guardedFetch(fetchImpl, 'http://93.184.216.34/start')).rejects.toThrow(/blocked/)
     expect(calls).toBe(1) // stopped before following into the metadata IP
+  })
+
+  it('with this machine allowed for the first address, a redirect from it still may not go to a private one', async () => {
+    let calls = 0
+    const fetchImpl: typeof fetch = async () => {
+      calls++
+      return new Response(null, { status: 302, headers: { location: 'http://10.0.0.5/' } })
+    }
+    await expect(guardedFetch(fetchImpl, 'http://127.0.0.1:54321/x', {}, true)).rejects.toThrow(/blocked/)
+    expect(calls).toBe(1)
+    await expect(guardedFetch(fetchImpl, 'http://127.0.0.1:54321/x')).rejects.toThrow(/blocked/) // webhooks: not even the first
+    expect(calls).toBe(1)
   })
 
   it('guardedFetch follows a redirect to another public target', async () => {
