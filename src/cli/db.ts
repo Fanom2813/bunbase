@@ -2,7 +2,7 @@
 import { mkdir, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { checkPristine } from '../db/pristine.js'
-import { createBackend, createPgmemEngine, inspectDb } from '../index.js'
+import { createBackend, inspectDb } from '../index.js'
 import { computeDbDiff, pullSchema, shadowNativeDataDir } from '../node/db-diff.js'
 import { FsStorageDriver } from '../node/fs-driver.js'
 import { loadProjectConfig } from '../node/load-config.js'
@@ -141,6 +141,10 @@ export async function dbReset(opts: CliOptions): Promise<void> {
   // Checked before anything is deleted: the wipe would take postmaster.pid with
   // it, which is the lock that should have prevented a second cluster here.
   if (await resetRunningServer(opts)) return
+  if (opts.engine === 'pgmem') {
+    console.log('db reset has nothing to wipe on the pgmem engine: its database lives in memory and starts empty every time. Restart the server to begin again.')
+    return
+  }
   refuseIfServerRunning(dataDir, 'db reset')
   refuseIfUnshareableServer(opts, 'db reset')
   const storageDir = opts.storageDir || join(opts.dir, '.bunbase', 'storage')
@@ -152,12 +156,7 @@ export async function dbReset(opts: CliOptions): Promise<void> {
   }
 
   const project = await loadSupabaseProject(opts.dir)
-  const engine =
-    opts.engine === 'native'
-      ? await createNativeEngine({ dataDir: dataDir!, log: (m) => console.log(`  ${m}`) })
-      : opts.engine === 'pgmem'
-        ? await createPgmemEngine()
-        : undefined
+  const engine = opts.engine === 'native' ? await createNativeEngine({ dataDir: dataDir!, log: (m) => console.log(`  ${m}`) }) : undefined
   if (opts.engine === 'wasm' && dataDir) await mkdir(dataDir, { recursive: true })
   await mkdir(storageDir, { recursive: true })
   const backend = await createBackend({

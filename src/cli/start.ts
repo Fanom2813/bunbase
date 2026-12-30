@@ -116,24 +116,28 @@ const managed = process.env.BUNBASE_PROJECT_REF ? { ref: process.env.BUNBASE_PRO
  * [api] schemas and max_rows of supabase/config.toml, applied while serving: a migration that makes a schema and
  * the line that exposes it are then enough, with no restart (on Supabase these are settings that PostgREST reloads).
  */
-function watchApiSettings(dir: string, now: { schemas?: string[]; maxRows?: number }, apply: (api: { schemas?: string[]; maxRows?: number }) => void): void {
+function watchApiSettings(dir: string, now: { schemas?: string[]; maxRows?: number }, apply: (api: { schemas?: string[]; maxRows?: number }) => void): () => void {
   const folder = join(dir, 'supabase')
-  if (!existsSync(folder)) return
   let known = JSON.stringify([now.schemas, now.maxRows])
+  /** Reads config.toml and applies what changed. Throws when it cannot, leaving the settings as they were. */
+  const refresh = () => {
+    // a file that is gone or empty changes nothing: only a config that reads is applied
+    if (!readFileSync(join(folder, 'config.toml'), 'utf8').trim()) throw new Error('the file is empty')
+    const api = loadProjectConfig(dir).api
+    const text = JSON.stringify([api.schemas, api.maxRows])
+    if (text === known) return
+    apply(api)
+    known = text
+    console.log(`  config.toml: the API now exposes ${(api.schemas ?? ['public']).join(', ') || 'no schema'}`)
+  }
+  if (!existsSync(folder)) return refresh
   let soon: ReturnType<typeof setTimeout> | undefined
   const watcher = watch(folder, (_event, file) => {
     if (file && file !== 'config.toml') return
     clearTimeout(soon)
     soon = setTimeout(() => {
       try {
-        // a file that is gone or empty changes nothing: only a config that reads is applied
-        if (!readFileSync(join(folder, 'config.toml'), 'utf8').trim()) throw new Error('the file is empty')
-        const api = loadProjectConfig(dir).api
-        const text = JSON.stringify([api.schemas, api.maxRows])
-        if (text === known) return
-        known = text
-        apply(api)
-        console.log(`  config.toml: the API now exposes ${(api.schemas ?? ['public']).join(', ') || 'no schema'}`)
+        refresh()
       } catch (e) {
         console.warn(`  warning: config.toml was not read, so the API settings stay as they are: ${(e as Error).message}`)
       }
@@ -141,6 +145,7 @@ function watchApiSettings(dir: string, now: { schemas?: string[]; maxRows?: numb
   })
   watcher.unref()
   watcher.on('error', () => {})
+  return refresh
 }
 
 function openStudio(backend: BunbaseBackend, opts: CliOptions, cfg: ReturnType<typeof loadProjectConfig>, at: { port: number; siteUrl: string; apiExternalUrl: string }, shared: StudioApiOptions): RunningStudio | null {
@@ -295,6 +300,8 @@ export async function runProject(opts: CliOptions): Promise<void> {
   let studio: RunningStudio | null = null
   let ownApi: StudioApi | undefined
   let reload: (() => Promise<void>) | undefined
+  /** reads config.toml and applies the exposed schemas and row cap now; there once the project serves */
+  let applyApi: (() => void) | undefined
   const { ref } = managed ?? PROJECT
   const readSecrets = async () => {
     const old = functionEnv
@@ -396,8 +403,16 @@ export async function runProject(opts: CliOptions): Promise<void> {
         }
         if (push.apply && result.changes.length) {
           // the exposed schemas and the row cap are read again while serving (watchApiSettings), as Supabase applies them: no restart
-          if (result.changes.every((c) => c.name === 'api.schemas' || c.name === 'api.max_rows')) keepPushedConfig(opts.dir)
-          else {
+          let live = result.changes.every((c) => c.name === 'api.schemas' || c.name === 'api.max_rows') && !!applyApi
+          if (live) {
+            try {
+              applyApi!()
+              keepPushedConfig(opts.dir)
+            } catch {
+              live = false // it could not be applied here: start again, which reads the file
+            }
+          }
+          if (!live) {
             reload = undefined
             setTimeout(again, 200) // once this is answered
           }
@@ -461,7 +476,7 @@ export async function runProject(opts: CliOptions): Promise<void> {
   })
   const server = await serve(backend, { port, host: opts.host })
   functions.watch(readSecrets)
-  watchApiSettings(opts.dir, cfg.api, (api) => {
+  applyApi = watchApiSettings(opts.dir, cfg.api, (api) => {
     backend.rest.setApi(api)
     studioOptions.dbSchemas = api.schemas
     studioOptions.maxRows = api.maxRows
