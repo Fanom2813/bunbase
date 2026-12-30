@@ -111,6 +111,13 @@ type Post = Database['public']['Tables']['posts']['Row']
 const p: Post = { id: 'x', title: 't', author_id: null, status: 'happy', tags: [], created_at: null }
 const mood: Database['public']['Enums']['mood'] = 'sad'
 void p; void mood
+import type { Tables, TablesInsert, Enums } from './db'
+import { Constants } from './db'
+const row: Tables<'posts'> = p
+const ins: TablesInsert<'posts'> = { title: 't' }
+const upd: Tables<{ schema: 'public' }, 'posts'> = p
+const m: Enums<'mood'> = Constants.public.Enums.mood[0]
+void row; void ins; void upd; void m
 `
     )
     writeFileSync(

@@ -30,7 +30,7 @@
  * Rewrite user migration / seed SQL for the local engine: make CREATE/DROP
  * EXTENSION tolerant, and strip CONCURRENTLY from index statements.
  */
-export function rewriteMigrationSql(sql: string): string {
+export function rewriteMigrationSql(sql: string, emulatedOnly = false): string {
   const out: string[] = []
   const n = sql.length
   let i = 0
@@ -95,22 +95,27 @@ export function rewriteMigrationSql(sql: string): string {
     }
     // top-level statement terminator
     if (c === ';') {
-      out.push(rewriteStatement(sql.slice(stmtStart, i + 1)))
+      out.push(rewriteStatement(sql.slice(stmtStart, i + 1), emulatedOnly))
       i++
       stmtStart = i
       continue
     }
     i++
   }
-  if (stmtStart < n) out.push(rewriteStatement(sql.slice(stmtStart)))
+  if (stmtStart < n) out.push(rewriteStatement(sql.slice(stmtStart), emulatedOnly))
   return out.join('')
 }
 
 const LEADING_TRIVIA = /^(?:\s|--[^\n]*\n?|\/\*[\s\S]*?\*\/)*/
 
-function rewriteStatement(stmt: string): string {
+/** The extensions Bunbase has as plain SQL, so asking for them as an extension has nothing left to do. */
+export const EMULATED_EXTENSION = /^(?:create|drop)\s+extension\s+(?:if\s+(?:not\s+)?exists\s+)?"?(?:pg_cron|pg_net|supabase_vault|pgmq)"?(?![\w-])/i
+
+function rewriteStatement(stmt: string, emulatedOnly = false): string {
   const trivia = LEADING_TRIVIA.exec(stmt)?.[0] ?? ''
   const rest = stmt.slice(trivia.length)
+  // in what a person typed into Studio or `db query`, only these are skipped: another name that is not there is an error they should see
+  if (emulatedOnly && !EMULATED_EXTENSION.test(rest)) return stmt
 
   // CREATE/DROP EXTENSION → wrap so an unavailable extension is skipped
   if (/^(?:create|drop)\s+extension\b/i.test(rest)) {

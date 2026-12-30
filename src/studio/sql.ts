@@ -2,6 +2,7 @@
  * Runs Studio's SQL and answers the way Supabase's `postgres-meta` service does:
  * same choice of result, same JSON types, same psql-style error text.
  */
+import { rewriteMigrationSql } from '../db/sql-compat.js'
 import type { Database } from '../db/database.js'
 import type { EngineTextResult } from '../db/engine.js'
 import { isSqlState } from '../db/errors.js'
@@ -78,7 +79,9 @@ export function studioRows({ fields, rows }: EngineTextResult): Record<string, u
 }
 
 /** Run `sql` (one statement or a script) as the superuser. */
-export async function runStudioSql(db: Database, sql: string): Promise<StudioSqlResult> {
+export async function runStudioSql(db: Database, query: string): Promise<StudioSqlResult> {
+  // `create extension pg_cron` and its like: Bunbase has them as plain SQL, so it is already done
+  const sql = /\bextension\b/i.test(query) ? rewriteMigrationSql(query, true) : query
   try {
     const text = db.execText(sql)
     if (!text) {

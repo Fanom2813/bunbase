@@ -66,6 +66,62 @@ export async function generateTypes(db: Database, schemas: string | string[] = '
 
 export type Database = {
 ${blocks.join('\n')}}
+${await helpers(db, list.length > 0 ? list : ['public'])}`
+}
+
+/** What `supabase gen types` writes after the Database type: Tables<'x'>, Enums<'y'> and the enum values as constants. */
+async function helpers(db: Database, schemas: string[]): Promise<string> {
+  const base = schemas.includes('public') ? 'public' : schemas[0]
+  const constants: string[] = []
+  for (const schema of schemas) {
+    const enums = await loadEnums(db, schema)
+    const body = enums.map((e) => `      ${ident(e.name)}: [${e.labels.map((l) => JSON.stringify(l)).join(', ')}],`).join('\n')
+    constants.push(`  ${ident(schema)}: {\n    Enums: {\n${body}\n    },\n  },`)
+  }
+  const kinds = (kind: 'Tables' | 'Insert' | 'Update'): string => {
+    const k = kind === 'Tables' ? 'Row' : kind
+    const of = kind === 'Tables' ? '(DefaultSchema["Tables"] & DefaultSchema["Views"])' : 'DefaultSchema["Tables"]'
+    const inSchema = (key: string): string =>
+      kind === 'Tables'
+        ? `(DatabaseWithoutInternals[${key}]["Tables"] & DatabaseWithoutInternals[${key}]["Views"])`
+        : `DatabaseWithoutInternals[${key}]["Tables"]`
+    const name = kind === 'Tables' ? 'Tables' : kind === 'Insert' ? 'TablesInsert' : 'TablesUpdate'
+    return `
+export type ${name}<
+  Named extends keyof ${of} | { schema: keyof DatabaseWithoutInternals },
+  TableName extends Named extends { schema: keyof DatabaseWithoutInternals }
+    ? keyof ${inSchema('Named["schema"]')}
+    : never = never,
+> = Named extends { schema: keyof DatabaseWithoutInternals }
+  ? ${inSchema('Named["schema"]')}[TableName] extends { ${k}: infer R }
+    ? R
+    : never
+  : Named extends keyof ${of}
+    ? ${of}[Named] extends { ${k}: infer R }
+      ? R
+      : never
+    : never
+`
+  }
+  return `
+type DatabaseWithoutInternals = Omit<Database, "__InternalSupabase">
+
+type DefaultSchema = DatabaseWithoutInternals[Extract<keyof Database, ${JSON.stringify(base)}>]
+${kinds('Tables')}${kinds('Insert')}${kinds('Update')}
+export type Enums<
+  Named extends keyof DefaultSchema["Enums"] | { schema: keyof DatabaseWithoutInternals },
+  EnumName extends Named extends { schema: keyof DatabaseWithoutInternals }
+    ? keyof DatabaseWithoutInternals[Named["schema"]]["Enums"]
+    : never = never,
+> = Named extends { schema: keyof DatabaseWithoutInternals }
+  ? DatabaseWithoutInternals[Named["schema"]]["Enums"][EnumName]
+  : Named extends keyof DefaultSchema["Enums"]
+    ? DefaultSchema["Enums"][Named]
+    : never
+
+export const Constants = {
+${constants.join('\n')}
+} as const
 `
 }
 
