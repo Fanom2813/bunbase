@@ -60,6 +60,8 @@ describe("Studio's Edge Functions > Secrets", () => {
       const res = await call('POST', [{ name, value: 'x' }])
       expect(res.status, name).toBe(400)
     }
+    expect((await call('DELETE', ['SUPABASE_ANON_KEY'])).status).toBe(400) // deleting is no way round it
+    expect((await call('DELETE', ['PGHOST'])).status).toBe(400)
     expect((await call('POST', [{ name: 'OK', value: 5 }])).status).toBe(400)
     expect((await call('POST', [])).status).toBe(400)
     expect(loadStoredSecrets(dir)).toEqual({})

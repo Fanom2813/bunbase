@@ -50,6 +50,8 @@ export interface RemoteOptions {
   /** what functions get from the project, and reading that again */
   secrets: () => Record<string, string>
   readSecrets: () => Promise<void>
+  /** keeps a change of secrets, as Studio's page does, so that what was saved there does not outlive an `unset` or hide a `set` */
+  applySecrets: (change: { set?: Record<string, string>; remove?: string[] }) => Promise<void>
   /** `db dump`; undefined where there is no pg_dump */
   dump?: (what: DumpWhat, schemas: string[]) => Promise<string>
 }
@@ -85,7 +87,7 @@ export function remoteAccess(opts: RemoteOptions): (req: Request, url: URL) => P
         const { set = {}, unset = [] } = (await req.json().catch(() => null)) ?? {}
         if (!isObject(set) || !Object.values(set).every((v) => typeof v === 'string') || !Array.isArray(unset) || !unset.every((n) => typeof n === 'string')) return json(400, { message: 'Secrets are names with a text each.' })
         await changeSecrets(opts.functions.root, set as Record<string, string>, unset)
-        await opts.readSecrets()
+        await opts.applySecrets({ set: set as Record<string, string>, remove: unset })
         return json(200, {})
       }
       case 'GET /keys': {

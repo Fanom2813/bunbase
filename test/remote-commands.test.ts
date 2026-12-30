@@ -62,6 +62,8 @@ describe.skipIf(!nativeSupported(process))('the other commands for a linked proj
     expect(await bunbase(['secrets', 'unset', 'ONE'])).toMatchObject({ code: 1, err: expect.stringContaining('--yes') })
     await ok('secrets', 'unset', 'ONE', '--yes')
     expect(await call()).toEqual([null, '2', 'http'])
+    await ok('secrets', 'set', 'ONE=again') // a name that was unset is not hidden when it is set again
+    expect(await call()).toEqual(['again', '2', 'http'])
   }, 60_000)
 
   it('lists, downloads and deletes functions', async () => {

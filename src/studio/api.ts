@@ -12,7 +12,7 @@ import { generateTypes, type BunbaseBackend } from '../index.js'
 import { LINTS_SQL } from './lints-sql.js'
 import { StudioLogs } from './logs.js'
 import { aiFromEnv, chatMessages, complete as aiComplete, deltas as aiDeltas, schemaSummary, SYSTEM as aiSystem, uiStream } from './ai.js'
-import { steersRuntime } from '../functions/process.js'
+import { isOwnVariable } from '../node/config-file.js'
 import { handleMcp } from './mcp.js'
 import { Snippets, StudioError } from './snippets.js'
 import { runReadOnly, runStudioSql, type StudioSqlResult } from './sql.js'
@@ -527,8 +527,7 @@ export class StudioApi {
         for (const it of items as { name?: unknown; value?: unknown }[]) {
           const name = typeof it?.name === 'string' ? it.name : ''
           if (!/^[A-Za-z_][A-Za-z0-9_]{0,255}$/.test(name)) return failure(400, `Invalid secret name "${name}": use letters, digits and underscores`)
-          if (name.startsWith('SUPABASE_')) return failure(400, 'Secret names cannot start with SUPABASE_ (those are set by Bunbase)')
-          if (steersRuntime(name)) return failure(400, `"${name}" changes how functions are run and can only be set on the server, in supabase/functions/.env`)
+          if (!isOwnVariable(name)) return failure(400, `"${name}" is not a name for a secret: Bunbase sets it itself (SUPABASE_…), or it changes how functions run`)
           if (typeof it.value !== 'string') return failure(400, `The value of "${name}" must be a string`)
           set[name] = it.value
         }
@@ -537,6 +536,8 @@ export class StudioApi {
       }
       if (method === 'DELETE') {
         if (!items.every((n) => typeof n === 'string')) return failure(400, 'A list of names is required')
+        const bad = (items as string[]).find((n) => !isOwnVariable(n))
+        if (bad !== undefined) return failure(400, `"${bad}" is not a name for a secret: Bunbase sets it itself (SUPABASE_…), or it changes how functions run`)
         await store.save({ remove: items as string[] })
         return json({})
       }

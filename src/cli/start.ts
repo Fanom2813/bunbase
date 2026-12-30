@@ -4,6 +4,7 @@ import { mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createBackend, createPgmemEngine, type BunbaseBackend } from '../index.js'
 import { ConfigError } from '../node/config-toml.js'
+import { isOwnVariable } from '../node/config-file.js'
 import { checkDeployToken, deployReceiver } from '../node/deploy-functions.js'
 import { remoteAccess } from '../node/remote.js'
 import { FsStorageDriver } from '../node/fs-driver.js'
@@ -321,6 +322,8 @@ export async function runProject(opts: CliOptions): Promise<void> {
   }
   /** Saves a change to the secrets for good, reads them all again, and starts the functions that run over with them. */
   async function applySecretChange(change: { set?: Record<string, string>; remove?: string[] }): Promise<void> {
+    // the names Bunbase sets itself, and those that steer how functions run, are not for this (whichever path asks)
+    for (const name of [...Object.keys(change.set ?? {}), ...(change.remove ?? [])]) if (!isOwnVariable(name)) throw new ConfigError(`${name} is not a name for a secret: Bunbase sets it itself, or it changes how functions run`)
     saveStoredSecrets(opts.dir, change)
     await readSecrets()
     // a name that was deleted is gone from what the functions see, whatever it was before
@@ -411,6 +414,7 @@ export async function runProject(opts: CliOptions): Promise<void> {
         await readSecrets()
         await functions.reload() // the processes that run have the old ones
       },
+      applySecrets: applySecretChange,
       dump: opts.engine === 'native' && !opts.databaseUrl ? (what, schemas) => dumpSql(dataDir!, what, schemas) : undefined,
       config: (db) => describeConfig(settings(db)),
       templates: async (db) => templatesOf(opts.dir, await settingsNow(settings(db))),
