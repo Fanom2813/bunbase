@@ -95,7 +95,7 @@ describe.skipIf(!SUPPORTED)('Postgres connection pool', () => {
 
   it('gives the vault key to every connection, also after a wipe', async () => {
     await engine.exec('select 1')
-    for (const r of await onAll(`current_setting('app.settings.vault_key') as k`)) expect(r.k).toBe("it's a key")
+    for (const r of await onAll(`vault._key() as k`)) expect(r.k).toBe("it's a key")
   })
 
   it('refuses queries sent after their transaction ended', async () => {

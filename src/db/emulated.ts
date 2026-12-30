@@ -373,11 +373,17 @@ create table if not exists vault.secrets (
 );
 grant select, insert, update, delete on vault.secrets to service_role;
 
--- the encryption key, from the GUC set at boot (empty string if unset); bunbase.vault_key is the server's own, for direct connections
+-- the encryption key: the session setting made at boot, else the server's key file (empty string if neither)
 create or replace function vault._key() returns text
-language sql stable as $vault$
-  select coalesce(nullif(current_setting('app.settings.vault_key', true), ''), nullif(current_setting('bunbase.vault_key', true), ''), '')
+language sql stable security definer set search_path = pg_catalog as $vault$
+  select coalesce(
+    nullif(current_setting('app.settings.vault_key', true), ''),
+    -- the server's own key file beside its data directory: only a superuser can read it, so only through this function
+    nullif(trim(pg_read_file(current_setting('data_directory') || '/../bunbase_vault.key', 0, 4096, true)), ''),
+    ''
+  )
 $vault$;
+revoke all on function vault._key() from public;
 
 create or replace function vault._encrypt(plain text) returns text
 language plpgsql security definer set search_path = vault, extensions, pg_catalog, public as $vault$

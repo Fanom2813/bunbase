@@ -5,6 +5,7 @@
  * CDC pipeline. Everything above the engine (REST, auth, storage, realtime)
  * goes through this class.
  */
+import { chmodSync } from 'node:fs'
 import { sha256Hex } from '../crypto.js'
 import { installAuth, minimalAuthSql } from '../auth/gotrue/install.js'
 import { BOOTSTRAP_SQL, MINIMAL_BOOTSTRAP_SQL } from './bootstrap.js'
@@ -367,18 +368,24 @@ export class Database {
       // Vault encryption key, held only in this session GUC (never in a table).
       // Set at the session level so it survives migrations' search_path resets.
       if (opts?.vaultKey) {
-        if (engine.setSessionDefaults) await engine.setSessionDefaults({ 'app.settings.vault_key': opts.vaultKey })
-        else await engine.query(`select set_config('app.settings.vault_key', $1, false)`, [opts.vaultKey])
-        // Where this process runs the server: the server itself holds the key, in its own private config file in the data
-        // directory (never in a table or a dump), as Supabase keeps its Vault key in a file on the database host. So a client
-        // that connects straight to Postgres, such as psql, can use Vault too.
+        // Where this process runs the server: the key goes in a file beside its data directory, not in it (so not in an archive
+        // of it) and in no table, setting or SQL text. Only a superuser can read it, and only through vault._key(). As Supabase keeps
+        // its Vault key in a file on the database host, so a connection made straight to Postgres, such as psql, has Vault too.
+        let inFile = false
         if (engine.onLog) {
           try {
-            await engine.exec(`alter system set bunbase.vault_key = '${opts.vaultKey.replaceAll("'", "''")}'`)
-            await engine.query('select pg_reload_conf()')
+            const dir = String((await engine.query<{ d: string }>(`select current_setting('data_directory') as d`)).rows[0].d)
+            const file = `${dir.replace(/\/+$/, '')}/../bunbase_vault.key`
+            await Bun.write(file, opts.vaultKey)
+            chmodSync(file, 0o600)
+            inFile = true
           } catch {
-            // only the connections of this program have it then
+            // the setting of this program's own connections is all there is then
           }
+        }
+        if (!inFile) {
+          if (engine.setSessionDefaults) await engine.setSessionDefaults({ 'app.settings.vault_key': opts.vaultKey })
+          else await engine.query(`select set_config('app.settings.vault_key', $1, false)`, [opts.vaultKey])
         }
       }
       // Seed snapshot bookkeeping is advisory: it must never stop a database from opening.
