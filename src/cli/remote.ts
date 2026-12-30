@@ -13,7 +13,7 @@ import { readServerLock } from '../node/server-lock.js'
 import { loadSupabaseProject } from '../node/project.js'
 import { configPull } from './config.js'
 import { ask, confirmed, linked, linkedPull, projectsHere, readLink, say, type Link } from './link.js'
-import type { CliOptions } from './options.js'
+import { resolveDataDir, type CliOptions } from './options.js'
 import { INSPECT } from './inspect-sql.js'
 
 const usage = (text: string) => new ConfigError(`usage: ${text.split('\n').join('\n           ')}`)
@@ -297,6 +297,17 @@ export async function stop(opts: CliOptions): Promise<void> {
   process.kill(lock.pid, 'SIGTERM')
   for (let i = 0; i < 300 && readServerLock(opts.dir); i++) await Bun.sleep(100)
   if (readServerLock(opts.dir)) throw new ConfigError(`It (process ${lock.pid}) did not stop within 30 seconds`)
+  // its database shuts down after the server lets go of the folder: a start right after this must not meet it
+  const postmaster = join(resolveDataDir(opts) ?? opts.dir, 'postmaster.pid')
+  const running = () => {
+    try {
+      process.kill(Number(readFileSync(postmaster, 'utf8').split('\n')[0]), 0)
+      return true
+    } catch {
+      return false // no file, or the number is of nobody
+    }
+  }
+  for (let i = 0; i < 300 && running(); i++) await Bun.sleep(100)
   say('Stopped.')
 }
 

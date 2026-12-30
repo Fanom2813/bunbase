@@ -41,8 +41,14 @@ async function genTypes(opts: CliOptions): Promise<void> {
     migrations: project.migrations,
     seedSql: project.seedSql,
     jwtSecret: opts.jwtSecret,
+    // stdout is the file the types go into (`> database.types.ts`): what the server says is for the terminal
+    log: (m) => console.error(`  ${m}`),
   })
-  process.stdout.write(await generateTypes(backend.db, schemas))
+  try {
+    process.stdout.write(await generateTypes(backend.db, schemas))
+  } catch (e) {
+    if ((e as { code?: string }).code !== 'EPIPE') throw e // `| head` closed the pipe: nothing more to write
+  }
   await backend.close()
 }
 
