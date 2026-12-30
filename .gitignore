@@ -1,0 +1,6 @@
+node_modules/
+dist/
+dist-bin/
+.bunbase/
+*.tmp.ts
+*.tmp.mts

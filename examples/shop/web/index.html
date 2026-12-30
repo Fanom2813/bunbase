@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Bunbase shop</title>
+<style>
+body{font:16px/1.5 system-ui;margin:0 auto;max-width:960px;padding:24px;color:#1d2521;background:#fff}
+header{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px;margin:24px 0}
+article{border:1px solid #d5dcd8;border-radius:8px;padding:14px}article h2{font-size:16px;margin:0}
+button{font:inherit;padding:6px 12px;border:0;border-radius:6px;background:#17573d;color:#fff;cursor:pointer}
+button:disabled{opacity:.45}.muted{color:#5b6862}
+</style>
+<header><h1>Bunbase shop</h1><div><span id="cart">Cart is empty</span> <button id="buy" disabled>Check out</button></div></header>
+<p id="msg" class="muted" role="status">Loading products…</p><main id="grid"></main><h2>Your orders</h2><ul id="orders"></ul>
+<script type="module">
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
+const { url, anonKey } = await (await fetch('/config.json')).json()
+const db = createClient(url, anonKey)
+const $ = id => document.getElementById(id), cart = new Map(), money = c => '$' + (c / 100).toFixed(2)
+const say = t => { $('msg').textContent = t }
+const { data: { session } } = await db.auth.getSession()
+if (!session) { const { error } = await db.auth.signInAnonymously(); if (error) say('Sign-in failed: ' + error.message) }
+const { data: products, error } = await db.from('products').select('id,name,price_cents,stock').order('id').limit(24)
+if (error) say('Could not load products: ' + error.message)
+else say('Stock updates live as people buy.')
+for (const p of products ?? []) {
+  const el = document.createElement('article'), h = document.createElement('h2'), d = document.createElement('p'), b = document.createElement('button')
+  h.textContent = p.name; d.innerHTML = `${money(p.price_cents)} · <span id="s${p.id}">${p.stock}</span> left`; b.textContent = 'Add to cart'
+  b.onclick = () => { cart.set(p.id, (cart.get(p.id) ?? 0) + 1); showCart() }
+  el.append(h, d, b); $('grid').append(el)
+}
+function showCart() { const n = [...cart.values()].reduce((a, b) => a + b, 0); $('cart').textContent = n ? `${n} in cart` : 'Cart is empty'; $('buy').disabled = !n }
+async function orders() {
+  const { data } = await db.from('orders').select('id,total_cents,order_items(qty)').order('id', { ascending: false }).limit(5)
+  $('orders').replaceChildren(...(data ?? []).map(o => Object.assign(document.createElement('li'), { textContent: `#${o.id}: ${money(o.total_cents)}, ${o.order_items.reduce((a, i) => a + i.qty, 0)} items` })))
+}
+$('buy').onclick = async () => {
+  $('buy').disabled = true
+  const { data, error } = await db.rpc('place_order', { items: [...cart].map(([product_id, qty]) => ({ product_id, qty })) })
+  if (error) { say('Checkout failed: ' + error.message); return showCart() }
+  cart.clear(); showCart(); say(`Order #${data} placed.`); orders()
+}
+db.channel('stock').on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'products' }, ({ new: p }) => { const s = $('s' + p.id); if (s) s.textContent = p.stock }).subscribe()
+orders()
+</script></html>

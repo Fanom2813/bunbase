@@ -1,0 +1,33 @@
+name: Build
+
+# A button in the Actions tab: makes the program for one system, to download from the finished run. In a fork it builds the fork's code.
+on:
+  workflow_dispatch:
+    inputs:
+      system:
+        description: For which system
+        type: choice
+        options: [darwin-arm64, darwin-x64, linux-x64, linux-arm64]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      SYSTEM: ${{ inputs.system }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+      - run: bun install --frozen-lockfile
+      - run: bun run build:binary --target="bun-$SYSTEM" --outfile "dist-bin/bunbase-$SYSTEM"
+      - run: tar czf "bunbase-$SYSTEM.tar.gz" -C dist-bin "bunbase-$SYSTEM" -C .. LICENSE THIRD_PARTY_NOTICES.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bunbase-${{ inputs.system }}
+          path: bunbase-${{ inputs.system }}.tar.gz
+          retention-days: 7

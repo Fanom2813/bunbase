@@ -1,0 +1,28 @@
+# Versions and releases
+
+[Back to the README](../README.md)
+
+An ordinary push publishes nothing. A release is made when a version tag, such as `v0.1.1`, is pushed.
+
+## Making a release
+
+1. Run the tests: `bun run test` and `bun run test:native`. GitHub does not run them.
+2. On `main`, with everything committed: `bun run release`. [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version)
+   reads the commit messages since the last release, picks the version, writes the changelog, commits and tags. This stays on your computer.
+3. `git push --follow-tags`. GitHub builds the programs for macOS and Linux, checks that the Linux one starts with every engine, and
+   publishes them.
+
+`bun run release --dry-run` shows what would happen. `bun run release --release-as 1.0.0` (or `minor`, `major`) picks the version yourself, and
+`--prerelease beta` makes a test version.
+
+## Which version
+
+| Commit messages since the last release | Before 1.0 (now) | After 1.0 |
+|---|---|---|
+| `fix: uploads over 4 MB no longer stop halfway` | `0.1.0` → `0.1.1` | `1.0.0` → `1.0.1` |
+| `feat: sign in with a passkey` | `0.1.0` → `0.1.1` | `1.0.0` → `1.1.0` |
+| `feat!: functions are plain Bun code` (may break projects) | `0.1.0` → `0.2.0` | `1.0.0` → `2.0.0` |
+
+The biggest change decides. `docs:`, `test:`, `chore:` and the like stay out of the changelog.
+
+Never delete or move a published tag: the single binary downloads pgvector from its own.

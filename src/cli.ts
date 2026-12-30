@@ -1,0 +1,119 @@
+#!/usr/bin/env bun
+/**
+ * bunbase CLI - a Docker-free Supabase-compatible backend.
+ *
+ *   bunbase start     start the server (applies pending migrations first)
+ *   bunbase migrate   apply pending migrations and exit
+ *   bunbase status    show applied migrations
+ *   bunbase keys      print anon/service_role keys for the JWT secret
+ */
+import { dbArchive, dbDiff, dbPristine, dbPull, dbReset, inspect } from './cli/db.js'
+import { chooseEngine, engineCommand } from './cli/engine.js'
+import { parseArgs, printHelp, resolveDataDir, type CliOptions } from './cli/options.js'
+import { refuseIfServerRunning, refuseIfUnshareableServer } from './cli/running-server.js'
+import { s3SettingsFromEnv } from './cli/settings.js'
+import { runProject } from './cli/start.js'
+import { createBackend, deriveS3Credentials, generateTypes } from './index.js'
+import { deriveApiKeys, deriveOpaqueKeys } from './jwt.js'
+import { ConfigError } from './node/config-toml.js'
+import { checkDeployToken, deployFunctions, newFunction } from './node/deploy-functions.js'
+import { loadProjectConfig } from './node/load-config.js'
+import { loadSupabaseProject } from './node/project.js'
+import { BUNBASE_VERSION } from './types.js'
+
+async function genTypes(opts: CliOptions): Promise<void> {
+  // `bunbase gen types [typescript]` - emit a Supabase-shaped Database type to stdout
+  const project = await loadSupabaseProject(opts.dir)
+  const backend = await createBackend({
+    migrations: project.migrations,
+    seedSql: project.seedSql,
+    jwtSecret: opts.jwtSecret,
+  })
+  process.stdout.write(await generateTypes(backend.db, 'public'))
+  await backend.close()
+}
+
+async function functions(opts: CliOptions): Promise<void> {
+  const [sub, ...names] = opts.positionals
+  if (sub === 'new' && names.length === 1) return void console.log(`  wrote ${await newFunction(opts.dir, names[0])}`)
+  if (sub !== 'deploy') {
+    console.error('usage: bunbase functions new <name>\n       bunbase functions deploy [name ...] --url <server> [--prune]')
+    process.exit(1)
+  }
+  const token = checkDeployToken(process.env.BUNBASE_DEPLOY_TOKEN)
+  if (!opts.url || !token) throw new ConfigError('functions deploy needs --url <server>, and BUNBASE_DEPLOY_TOKEN with the token that server was started with')
+  const sent = await deployFunctions(opts.dir, { url: opts.url, token }, names, loadProjectConfig(opts.dir).functions, opts.prune)
+  console.log(`  deployed to ${opts.url}: ${sent.join(', ')}`)
+}
+
+async function keys(opts: CliOptions): Promise<void> {
+  // Same derivation as the server: deterministic in dev (stable across runs,
+  // demo-identical with the default secret), unique per run in production unless the project has its own secret.
+  const { anonKey, serviceRoleKey } = await deriveApiKeys(
+    opts.jwtSecret,
+    process.env.NODE_ENV === 'production' && opts.secretFrom !== 'own' ? 'unique' : 'deterministic'
+  )
+  // `bunbase keys` output is a contract: scripts read the service_role key from its LAST
+  // line. The S3 credentials are a separate listing (`bunbase keys --s3`) so it stays so.
+  if (opts.s3) {
+    const s3 = await deriveS3Credentials(opts.jwtSecret, s3SettingsFromEnv())
+    console.log('S3 access key id:')
+    console.log(s3.accessKeyId)
+    console.log('\nS3 secret access key:')
+    console.log(s3.secretAccessKey)
+    console.log('\nS3 region:')
+    console.log(s3.region)
+    return
+  }
+  const { publishableKey, secretKey } = deriveOpaqueKeys(opts.jwtSecret)
+  console.log(`publishable key:\n${publishableKey}\n\nsecret key:\n${secretKey}\n`)
+  console.log('anon key:')
+  console.log(anonKey)
+  console.log('\nservice_role key:')
+  console.log(serviceRoleKey)
+}
+
+async function storageSync(opts: CliOptions): Promise<void> {
+  if (opts.positionals[0] !== 'sync') {
+    console.error('usage: bunbase storage sync')
+    process.exit(1)
+  }
+  refuseIfServerRunning(resolveDataDir(opts), 'storage sync')
+  refuseIfUnshareableServer(opts, 'storage sync')
+  await runProject(opts)
+}
+
+type Command = (opts: CliOptions) => Promise<void>
+const DB: Record<string, Command> = { diff: dbDiff, pull: dbPull, export: dbArchive, import: dbArchive, pristine: dbPristine, reset: dbReset }
+
+async function db(opts: CliOptions): Promise<void> {
+  const sub = opts.positionals[0]
+  if (!Object.hasOwn(DB, sub ?? '')) {
+    console.error(`unknown db subcommand: ${sub ?? '(none)'} (supported: reset, diff, pull, export, import, pristine)`)
+    process.exit(1)
+  }
+  await DB[sub](opts)
+}
+
+async function start(opts: CliOptions): Promise<void> {
+  await chooseEngine(opts)
+  await runProject(opts)
+}
+
+const COMMANDS: Record<string, Command> = { start, engine: engineCommand, migrate: runProject, status: runProject, storage: storageSync, db, inspect, gen: genTypes, functions, keys }
+
+async function main(): Promise<void> {
+  if (['--version', '-v', 'version'].includes(process.argv[2])) return console.log(BUNBASE_VERSION)
+  const opts = parseArgs(process.argv.slice(2))
+  if (!Object.hasOwn(COMMANDS, opts.command)) {
+    console.error(`unknown command: ${opts.command}`)
+    printHelp()
+    process.exit(1)
+  }
+  await COMMANDS[opts.command](opts)
+}
+
+main().catch((e) => {
+  console.error(e instanceof ConfigError ? `\n  \u2716 ${e.message}\n` : e)
+  process.exit(1)
+})

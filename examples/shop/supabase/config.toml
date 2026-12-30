@@ -1,0 +1,3 @@
+# The shop lets people browse and fill a cart before they sign up. As on Supabase, that is off unless asked for.
+[auth]
+enable_anonymous_sign_ins = true

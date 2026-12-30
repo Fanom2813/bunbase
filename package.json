@@ -1,0 +1,94 @@
+{
+  "name": "bunbase",
+  "version": "0.1.0",
+  "description": "A Docker-free, Supabase-compatible backend for Bun, on real PostgreSQL.",
+  "type": "module",
+  "author": "Fanom2813",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Fanom2813/bunbase.git"
+  },
+  "homepage": "https://github.com/Fanom2813/bunbase#readme",
+  "bugs": "https://github.com/Fanom2813/bunbase/issues",
+  "license": "MIT",
+  "exports": {
+    ".": "./dist/index.js",
+    "./node": "./dist/node/index.js"
+  },
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "bunbase": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "docs",
+    "README.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    "assets/logo.svg",
+    "assets/pgvector/*.tar.gz"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json && bun run build:studio",
+    "build:studio": "bun src/studio/build.ts dist/studio/studio.pack",
+    "dev": "bun src/cli.ts start",
+    "db:reset": "bun src/cli.ts db reset",
+    "test": "bun test --timeout 30000 --parallel=4",
+    "test:native": "BUNBASE_TEST_ENGINE=native bun test --timeout 30000 --parallel=4",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test:watch": "bun test --watch",
+    "build:binary": "bun run build:studio && bun build --compile --compile-autoload-package-json --env=disable --bytecode --format=esm src/cli.ts dist/studio/studio.pack --loader .pack:file --external @electric-sql/pglite --external @electric-sql/pglite-pgvector --external pg-mem --outfile dist-bin/bunbase --define 'process.env.BUNBASE_SINGLE_BINARY=\"1\"'",
+    "release": "commit-and-tag-version",
+    "prepublishOnly": "bun run build && bun run test"
+  },
+  "engines": {
+    "bun": ">=1.5.0"
+  },
+  "keywords": [
+    "bun",
+    "supabase",
+    "pglite",
+    "postgrest",
+    "pocketbase",
+    "wasm",
+    "postgres"
+  ],
+  "dependencies": {
+    "@electric-sql/pglite": "0.6.4",
+    "@electric-sql/pglite-pgvector": "0.2.0",
+    "@noble/curves": "^2.5.2",
+    "@noble/hashes": "^2.5.1",
+    "@node-saml/node-saml": "^5.2.0",
+    "@simplewebauthn/server": "^14.2.1",
+    "jose": "^6.3.1",
+    "qr": "^0.7.3"
+  },
+  "devDependencies": {
+    "@aws-sdk/client-s3": "^3.1168.0",
+    "@aws-sdk/lib-storage": "^3.1168.0",
+    "@aws-sdk/s3-request-presigner": "^3.1168.0",
+    "@electric-sql/pglite-postgis": "0.3.4",
+    "@peculiar/x509": "^2.2.0",
+    "@smithy/signature-v4": "^5.7.5",
+    "@supabase/supabase-js": "^2.110.0",
+    "@types/bun": "^1.5.0",
+    "@types/nodemailer": "^7.0.0",
+    "commit-and-tag-version": "13.6.3",
+    "reflect-metadata": "^0.2.2",
+    "typescript": "^6.0.3",
+    "xml-crypto": "^6.4.0",
+    "xml-encryption": "^3.1.0"
+  },
+  "optionalDependencies": {
+    "nodemailer": "^7.0.0",
+    "pg-mem": "npm:@tinbase/pg-mem@^4.0.8"
+  },
+  "peerDependencies": {
+    "@electric-sql/pglite-postgis": "0.3.4"
+  },
+  "peerDependenciesMeta": {
+    "@electric-sql/pglite-postgis": {
+      "optional": true
+    }
+  }
+}

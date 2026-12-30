@@ -1,0 +1,169 @@
+<p align="center"><img src="assets/logo.svg" width="96" alt="Bunbase logo"></p>
+
+# Bunbase
+
+A Supabase-compatible backend in one process, on real PostgreSQL. No Docker.
+
+Bunbase answers the way Supabase does, so the official `@supabase/supabase-js` works against it unchanged: database API,
+Auth, Storage, Realtime and Edge Functions, with a dashboard built from Supabase's open-source Studio. It is made for [Bun](https://bun.com)
+and uses what Bun has built in wherever it can.
+
+> [!WARNING]
+> **Alpha: not ready for production yet.** Good for local development, prototypes and trying things out.
+
+- **Real PostgreSQL 17**, downloaded and run for you, or a server of your own. Row-level security, triggers and foreign
+  keys are Postgres's own.
+- **Checked with Supabase's own tests.** The REST API is a port of PostgREST v14.18 and Auth is a port of GoTrue v2.200, each
+  tested against the original's test suite. See [Compatibility](docs/compatibility.md) for what is there and what is missing.
+- **Your project moves both ways.** It reads `supabase/config.toml`, `supabase/migrations` and `supabase/seed.sql`, and
+  tracks migrations as the Supabase CLI does.
+- **Cron, queues, webhooks, HTTP from SQL and pgvector** work without installing extensions.
+- **Light.** About 86 MB of memory after start and 71 MB after 1,000 inserts and 1,000 reads, PostgreSQL included
+  (native engine, on a Mac).
+- **Made for one server.** One process and one database, on your computer or a machine you rent. Don't run several copies on
+  the same database: there are no read replicas, automatic failover or regions.
+
+## Quick start
+
+You need [Bun](https://bun.com) 1.5 or newer.
+
+```bash
+git clone https://github.com/Fanom2813/bunbase.git
+cd bunbase
+bun install && bun run build && bun link   # puts the `bunbase` command on your PATH
+
+cd ../my-project   # with or without a supabase/ folder
+bunbase start
+```
+
+> [!CAUTION]
+> Bunbase is not on npm. The npm package called `bunbase` is an unrelated project: don't install it.
+
+The API is now on `http://127.0.0.1:54321` and Studio on `http://127.0.0.1:54323`. The start prints your keys. In development
+they are the Supabase CLI's well-known local keys, the same on every machine. Use them with the ordinary client:
+
+```ts
+import { createClient } from '@supabase/supabase-js'
+
+const supabase = createClient('http://127.0.0.1:54321', ANON_KEY)
+
+await supabase.auth.signUp({ email: 'me@example.com', password: 'secret123' })
+await supabase.from('todos').insert({ title: 'hello' })
+const { data } = await supabase.from('todos').select('*').eq('done', false)
+
+supabase
+  .channel('feed')
+  .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'todos' }, console.log)
+  .subscribe()
+```
+
+## Commands
+
+```
+bunbase start            # start the server; applies new migrations first
+bunbase start --prod     # the same, for a real server
+bunbase engine install   # choose the database engine: native, wasm or memory
+bunbase migrate          # apply new migrations and exit
+bunbase status           # list applied migrations
+bunbase keys             # print the API keys (--s3 for the S3 keys)
+bunbase gen types        # print a TypeScript Database type for your schema
+bunbase db reset         # wipe the database and local files, then run migrations and seed again
+bunbase db diff          # SQL for schema changes that are not in a migration yet (-f <name> saves it)
+bunbase db export        # database, roles and stored files in one archive (-o <file>)
+bunbase db import        # make a database from such an archive
+bunbase functions new    # start a new Edge Function
+bunbase functions deploy # send functions to another Bunbase server
+bunbase storage sync     # move files after changing where a bucket is kept
+```
+
+`bunbase --help` lists every option.
+
+## Database engines
+
+The first `bunbase start` in a project asks which engine to use, downloads it and remembers the answer. To choose without being
+asked, or to change it later: `bunbase engine install native` (or `wasm`, `memory`). Where nobody can answer, as on a server, it is
+`native` on macOS and Linux.
+
+| Engine | What it is | Use it for |
+|---|---|---|
+| `native` | PostgreSQL 17, downloaded on the first start (about 12 MB) and reachable only through a private socket | everything |
+| `wasm` | [PGlite](https://pglite.dev), PostgreSQL compiled to WebAssembly. One query at a time, and it takes several hundred MB of memory | development where `native` does not run |
+| `memory` | an in-memory imitation in plain JavaScript. **Row-level security is not enforced**, and there is no Studio, cron or queues | throwaway previews |
+
+Each engine keeps its own data: changing the engine does not move it. `--engine <name>` uses another one for a single start.
+
+To use a PostgreSQL server you already run: `--database-url postgres://user:pass@host:5432/db?sslmode=verify-full`.
+
+## On a server
+
+```bash
+bunbase start --prod
+```
+
+It listens on the network and makes a secret of its own at the first start, kept in `.bunbase/jwt-secret`, so your API keys stay
+the same after a restart.
+
+- **Back up `.bunbase/`**: it holds the database, the files and the secret. Without the secret, users have to sign in again and
+  Vault secrets cannot be read.
+- **Put HTTPS in front** (Caddy, nginx, Cloudflare), as Bunbase speaks plain HTTP. With the proxy on the same machine, add
+  `--host 127.0.0.1`, so that nobody can go around it.
+- Set `BUNBASE_SITE_URL` to your app's address, and a mail server, for links in emails to work.
+- To choose the secret yourself, set `BUNBASE_JWT_SECRET`. With `--database-url` you have to.
+
+`bun run build:binary` makes a single program, `dist-bin/bunbase` that needs no Bun on the target machine. It holds Bunbase, compiled ahead of
+time, and Studio. The database engine is downloaded when it is first needed.
+
+## Inside your own program
+
+The whole backend is a function from `Request` to `Response`, so it also runs inside a Bun process, without a port. Run `bun link`
+in your Bunbase checkout and `bun link bunbase` in your project:
+
+```ts
+import { createBackend } from 'bunbase'
+import { createClient } from '@supabase/supabase-js'
+
+const backend = await createBackend({
+  migrations: [{ name: '20260101000000_init', sql: 'create table notes (id serial primary key, body text)' }],
+})
+
+const supabase = createClient('http://localhost', backend.anonKey, {
+  global: { fetch: (input, init) => backend.fetch(new Request(input, init)) },
+})
+```
+
+Helpers for servers, such as `serve`, `FsStorageDriver` and `loadSupabaseProject`, are in `bunbase/node`.
+
+## Documentation
+
+- [Compatibility with Supabase](docs/compatibility.md): what works, default limits, known gaps
+- [Auth](docs/auth.md): signing keys, phone sign-in
+- [Storage](docs/storage.md): access, files in S3 or R2, the S3 protocol, quotas, vector buckets, a CDN in front
+- [Edge Functions](docs/functions.md): plain Bun code, and how to bring functions over from Deno
+- [Studio](docs/studio.md)
+- [Compliance](COMPLIANCE.md), [roadmap](ROADMAP.md), [changelog](CHANGELOG.md)
+
+## Working on Bunbase
+
+```bash
+bun install
+bun run typecheck
+bun run test          # on the wasm engine
+bun run test:native   # on real PostgreSQL
+```
+
+Versions follow semver: see [Versions and releases](docs/releasing.md). The tests drive the real `@supabase/supabase-js`.
+
+## Credits
+
+Bunbase was inspired by [tinbase](https://github.com/tinbase/tinbase) by Sanket Sahu and contributors. It started from their
+code and has since become a project of its own. Thank you.
+
+It stands on [PostgreSQL](https://www.postgresql.org), [Bun](https://bun.com), [PGlite](https://pglite.dev) and
+[Supabase](https://supabase.com), whose open-source projects it follows. Studio is Copyright Supabase, under the Apache License 2.0,
+and carries Bunbase's name and logo here. All licenses are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+Supabase is a trademark of Supabase Inc. Bunbase is not affiliated with or endorsed by Supabase, or by the makers of Bun.
+
+## License
+
+[MIT](LICENSE)

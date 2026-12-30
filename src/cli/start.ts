@@ -1,0 +1,422 @@
+/** `bunbase start`, and `migrate`, `status` and `storage sync`, which open the project the same way. */
+import { existsSync } from 'node:fs'
+import { mkdir, rm } from 'node:fs/promises'
+import { join } from 'node:path'
+import { createBackend, createPgmemEngine, type BunbaseBackend } from '../index.js'
+import { ConfigError } from '../node/config-toml.js'
+import { checkDeployToken, deployReceiver } from '../node/deploy-functions.js'
+import { FsStorageDriver } from '../node/fs-driver.js'
+import { loadProjectConfig } from '../node/load-config.js'
+import { loadFunctionEnv, loadFunctions } from '../node/load-functions.js'
+import { importProject, RESTORE_FILE } from '../node/native/dump.js'
+import { createNativeEngine } from '../node/native/engine.js'
+import { loadSupabaseProject } from '../node/project.js'
+import { findAvailablePort, serve } from '../node/server.js'
+import { removeServerLock, writeServerLock } from '../node/server-lock.js'
+import { isNetworkExposed } from '../security.js'
+import { S3StorageDriver, s3StorageFromEnv } from '../storage/s3-driver.js'
+import { SplitStorageDriver } from '../storage/storage-places.js'
+import { isLoopback, startStudio, type RunningStudio } from '../studio/server.js'
+import { BUNBASE_VERSION, type BucketSeed } from '../types.js'
+import { resolveDataDir, storagePlaces, usesS3, type CliOptions } from './options.js'
+import { createOwnSecret } from './own-secret.js'
+import { openNativeForReading, refuseIfUnshareableServer, runViaServer } from './running-server.js'
+import { cdnFromEnv, emailTemplateFiles, jwtSigningKeys, loadWebhooks, mailSettings, parseQuotaEnv, s3SettingsFromEnv, smsSettings } from './settings.js'
+import { printUpdateNotice } from './update-notice.js'
+
+/** Where uploaded files are kept: this machine's disk, S3 storage, or some buckets in each. */
+async function openStorage(opts: CliOptions, buckets: BucketSeed[] | undefined) {
+  const places = storagePlaces(opts, buckets)
+  await mkdir(opts.storageDir, { recursive: true })
+  const localFiles = new FsStorageDriver(opts.storageDir)
+  let s3Files: S3StorageDriver | undefined
+  let storageName = opts.storageDir
+  // `storage sync` may be what brings files back from S3 after the settings stopped using it
+  if (usesS3(places) || opts.command === 'storage') {
+    const s3 = s3StorageFromEnv()
+    const name = `S3 bucket ${s3.bucket}${s3.prefix ? `/${s3.prefix}` : ''} at ${s3.endpoint ?? `AWS ${s3.region ?? 'us-east-1'}`}`
+    s3Files = new S3StorageDriver(s3)
+    if (opts.command === 'start' || opts.command === 'storage') {
+      await s3Files.check().catch((e) => {
+        throw new ConfigError(`cannot use the ${name}: ${(e as Error).message}`)
+      })
+    }
+    const inPlace = (p: string) => Object.keys(places.buckets).filter((b) => places.buckets[b] === p && p !== places.default)
+    const others = places.default === 's3' ? inPlace('local') : inPlace('s3')
+    storageName = places.default === 's3' ? name : opts.storageDir
+    if (others.length) storageName += `\n                    ${others.join(', ')}: ${places.default === 's3' ? opts.storageDir : name}`
+  }
+  const storageDriver = new SplitStorageDriver({ local: localFiles, s3: s3Files ?? localFiles }, places)
+  return { storageDriver, localFiles, storageName }
+}
+
+/**
+ * A host restores a project by leaving an export archive at .bunbase/restore.tar.gz
+ * and starting the server: it is loaded before anything opens the database. A
+ * failed load stops startup instead of serving a fresh database in its place,
+ * and the archive stays for the next attempt.
+ */
+async function restoreArchive(opts: CliOptions, dataDir: string): Promise<void> {
+  const restoreFile = join(opts.dir, RESTORE_FILE)
+  if (!existsSync(restoreFile)) return
+  console.log(`  restoring from ${restoreFile}`)
+  try {
+    const m = await importProject({
+      dataDir,
+      storageDir: opts.storageDir,
+      file: restoreFile,
+      force: true,
+      log: (msg) => console.log(`  ${msg}`),
+    })
+    await rm(restoreFile, { force: true })
+    console.log(`  restored (dumped ${m.createdAt} from Postgres ${m.postgres})`)
+  } catch (e) {
+    console.error(`\n  ✖ restore failed: ${(e as Error)?.message ?? e}\n    ${restoreFile} was kept.\n`)
+    process.exit(1)
+  }
+}
+
+/**
+ * For `start`, pick a free port up front (skipping one already in use, e.g. a
+ * bunbase already running) so the URL, keys, and siteUrl all reflect it -
+ * instead of crashing later with EADDRINUSE.
+ */
+async function freePort(opts: CliOptions): Promise<number> {
+  const free = await findAvailablePort(opts.port, opts.host)
+  if (free === null) {
+    console.error(
+      `\n  ✖ No free port found near ${opts.port} (tried ${opts.port}–${opts.port + 19}).\n` +
+        `    Stop whatever is using it, or pass --port <n>.\n`
+    )
+    process.exit(1)
+  }
+  if (free !== opts.port) {
+    console.log(`  ⚠ Port ${opts.port} is in use - starting on ${free} instead (use --port to choose).`)
+  }
+  return free
+}
+
+/** Studio beside the API; null when it could not start, which must not take the API down. */
+function openStudio(backend: BunbaseBackend, opts: CliOptions, cfg: ReturnType<typeof loadProjectConfig>, at: { port: number; siteUrl: string; apiExternalUrl: string }): RunningStudio | null {
+  // as in Supabase, two after the API's port
+  const studioPort = cfg.studio.port ?? at.port + 2
+  try {
+    return startStudio(backend, {
+      port: studioPort,
+      host: opts.host,
+      apiPort: at.port,
+      apiUrl: at.apiExternalUrl === at.siteUrl ? undefined : at.apiExternalUrl,
+      // a public address of the API or the app means there may be a proxy in front
+      login:
+        cfg.studio.login ??
+        (process.env.NODE_ENV === 'production' ||
+          [at.apiExternalUrl, at.siteUrl].some((u) => {
+            const host = URL.parse(u)?.hostname
+            return !!host && host !== opts.host && !isLoopback(host)
+          })),
+      dir: opts.dir,
+      dbSchemas: cfg.api.schemas,
+      maxRows: cfg.api.maxRows,
+      databaseUrl: opts.databaseUrl,
+      log: (msg) => console.log(`  ${msg}`),
+    })
+  } catch (e) {
+    // the API must not go down with it
+    if ((e as { code?: string }).code !== 'EADDRINUSE') {
+      console.warn(`  ⚠ Studio is off: ${(e as Error).message}`)
+      return null
+    }
+    console.warn(`  ⚠ Studio is off: port ${studioPort} is in use. Set another in supabase/config.toml: [studio] port = <n>`)
+    return null
+  }
+}
+
+/** What `--prod` asks of a project before anything is opened. */
+function prepareProduction(opts: CliOptions): void {
+  if (opts.memory || opts.engine === 'pgmem') throw new ConfigError('--prod needs a database that keeps its data: leave out --memory, and use the native engine (bunbase engine install native)')
+  if (opts.secretFrom !== 'default') return
+  // the database outlives this folder, so a secret kept only here could be lost without it
+  if (opts.databaseUrl) throw new ConfigError('--prod with your own Postgres needs a secret of yours: set BUNBASE_JWT_SECRET (openssl rand -hex 32), and keep it')
+  opts.jwtSecret = createOwnSecret(opts.dir, resolveDataDir(opts)!)
+  opts.secretFrom = 'own'
+}
+
+/** Opens the project, does what the command asks, and for `start` serves until it is stopped. */
+export async function runProject(opts: CliOptions): Promise<void> {
+  if (opts.prod && opts.command === 'start') prepareProduction(opts)
+  const cfg = loadProjectConfig(opts.dir)
+  // the variable wins over --db-pool (already put there), which wins over config.toml
+  if (cfg.dbPoolSize) process.env.BUNBASE_DB_POOL_SIZE ||= String(cfg.dbPoolSize)
+  const project = await loadSupabaseProject(opts.dir, { enabled: cfg.seed.enabled, paths: cfg.seed.paths })
+  const functions = await loadFunctions(opts.dir, cfg.functions)
+  const deployToken = checkDeployToken(process.env.BUNBASE_DEPLOY_TOKEN)
+  let functionEnv = { ...cfg.functionSecrets, ...(await loadFunctionEnv(opts.dir)) }
+  const webhooks = loadWebhooks(opts.dir)
+  const dataDir = resolveDataDir(opts)
+  // The native engine initializes its own cluster directory; only PGlite needs
+  // the directory to exist up front.
+  if (dataDir && opts.engine === 'wasm') await mkdir(dataDir, { recursive: true })
+  const { storageDriver, localFiles, storageName } = await openStorage(opts, cfg.storage.buckets)
+
+  // --database-url takes over engine selection: createBackend builds the
+  // external-Postgres engine from the URL.
+  // `start` has to own its postmaster; migrate/status only read, so they attach to
+  // one already running rather than failing on the data-directory lock.
+  const readOnlyCommand = opts.command === 'migrate' || opts.command === 'status'
+
+  if (opts.command === 'start' && opts.engine === 'native' && !opts.databaseUrl) await restoreArchive(opts, dataDir!)
+
+  if (readOnlyCommand) {
+    if (await runViaServer(opts)) return
+    refuseIfUnshareableServer(opts, opts.command)
+  }
+  const engine = opts.databaseUrl
+    ? undefined
+    : opts.engine === 'native'
+      ? readOnlyCommand
+        ? await openNativeForReading(dataDir!, (msg) => console.log(`  ${msg}`))
+        : await createNativeEngine({
+            dataDir: dataDir!,
+            log: (msg) => console.log(`  ${msg}`),
+          })
+      : opts.engine === 'pgmem'
+        ? await createPgmemEngine()
+        : undefined
+  if (opts.databaseUrl) {
+    console.log('  ⚠ using an external Postgres (--database-url): treated as shared — bootstrap runs idempotently.')
+  }
+  if (opts.engine === 'pgmem') {
+    console.log('  ⚠ pg-mem engine: in-memory subset - no RLS, cron, or pgmq (realtime is unfiltered) - local dev / preview only')
+  }
+
+  const port = opts.command === 'start' ? await freePort(opts) : opts.port
+
+  const { mailer, sendEmailHook, mailDescription } = mailSettings(cfg)
+  const { smsTwilio, smsApiUrl, smsTestOtp, smsDescription } = smsSettings(cfg, opts.host)
+  const emailTemplates = emailTemplateFiles(cfg, opts.dir)
+
+  const siteUrl = process.env.BUNBASE_SITE_URL || cfg.auth.siteUrl || `http://${opts.host}:${port}`
+
+  // Where this server itself answers. Emailed links are built on it, so it has
+  // to be reachable from a mail client - while siteUrl above is the app, which
+  // is somewhere else entirely once a platform is hosting both. GOTRUE_ and
+  // bare API_EXTERNAL_URL are accepted too, so a GoTrue .env works unchanged.
+  // Defaults to siteUrl: a deployment that has not separated them keeps the
+  // behaviour it has today.
+  const apiExternalUrl =
+    process.env.BUNBASE_API_EXTERNAL_URL ||
+    process.env.GOTRUE_API_EXTERNAL_URL ||
+    process.env.API_EXTERNAL_URL ||
+    cfg.auth.apiExternalUrl ||
+    siteUrl
+
+  // Allowed redirect targets for emailed links, merged from two sources: the
+  // project's own `additional_redirect_urls`, and BUNBASE_URI_ALLOW_LIST, which
+  // a platform sets to the origins it already knows this project is served on.
+  // Both are needed: the allowlist is enforced once bound to a network-exposed
+  // host, and a project deployed behind a platform cannot be expected to list
+  // hostnames the platform minted for it.
+  const uriAllowList = [
+    ...(process.env.BUNBASE_URI_ALLOW_LIST ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+    ...(cfg.auth.uriAllowList ?? []),
+  ]
+
+  // Project-wide storage quota: BUNBASE_STORAGE_QUOTA_BYTES (a platform sets
+  // it per project) wins over config.toml storage.quota. Either is only the
+  // initial value: a quota set through PUT /admin/v1/storage is persisted and
+  // wins over both.
+  const storageQuotaBytes = parseQuotaEnv(process.env.BUNBASE_STORAGE_QUOTA_BYTES) ?? cfg.storage.quota
+
+  const backend = await createBackend({
+    engine,
+    databaseUrl: opts.databaseUrl,
+    dataDir: opts.engine === 'native' ? undefined : dataDir,
+    jwtSecret: opts.jwtSecret,
+    stableApiKeys: opts.secretFrom === 'own',
+    mailer,
+    emailTemplates,
+    sendEmailHook,
+    sendSmsHook: cfg.auth.sendSmsHook?.uri && cfg.auth.sendSmsHook.enabled !== false ? { uri: cfg.auth.sendSmsHook.uri, ...(cfg.auth.sendSmsHook.secret ? { secret: cfg.auth.sendSmsHook.secret } : {}) } : undefined,
+    customAccessTokenHook:
+      cfg.auth.customAccessTokenHook?.uri && cfg.auth.customAccessTokenHook.enabled !== false
+        ? { uri: cfg.auth.customAccessTokenHook.uri, ...(cfg.auth.customAccessTokenHook.secret ? { secret: cfg.auth.customAccessTokenHook.secret } : {}) }
+        : undefined,
+    authHooks: cfg.auth.hooks,
+    captcha: cfg.auth.captcha,
+    requiredPasswordCharacters: cfg.auth.passwordRequirements,
+    emailNotifications: cfg.auth.emailNotifications,
+    saml: cfg.auth.saml,
+    web3: cfg.auth.web3,
+    mfa: cfg.auth.mfa,
+    passkeys: cfg.auth.passkeys,
+    webauthn: cfg.auth.webauthn,
+    jwtSigningKeys: await jwtSigningKeys(opts.dir, cfg.auth.signingKeysPath),
+    // The public URL emailed links and redirects are built on. BUNBASE_SITE_URL
+    // wins (a platform injects the workload's public route - the bound address
+    // inside a container is meaningless to a user's mail client), then
+    // config.toml's site_url, then the bound address for plain local dev.
+    siteUrl,
+    apiExternalUrl,
+    host: opts.host,
+    jwtExpiry: cfg.auth.jwtExpiry,
+    uriAllowList,
+    authEnabled: cfg.auth.enabled,
+    authSettings: { ...cfg.auth.settings, smsTwilio, smsTestOtp },
+    smsApiUrl,
+    smsProvider: cfg.auth.smsProvider,
+    smsTemplate: cfg.auth.smsTemplate,
+    authRateLimits: cfg.auth.rateLimits,
+    sessionTimeboxSeconds: cfg.auth.sessionTimeboxSeconds,
+    sessionInactivitySeconds: cfg.auth.sessionInactivitySeconds,
+    refreshTokenReuseSeconds: cfg.auth.refreshTokenReuseSeconds,
+    refreshTokenRotation: cfg.auth.refreshTokenRotation,
+    oauthProviders: cfg.auth.oauthProviders,
+    idTokenClients: cfg.auth.idTokenClients,
+    skipNonceCheck: cfg.auth.skipNonceCheck,
+    emailOptional: cfg.auth.emailOptional,
+    allowUnverifiedEmailSignIns: cfg.auth.allowUnverifiedEmailSignIns,
+    oauthServer: cfg.auth.oauthServer,
+    iosBundleId: cfg.auth.iosBundleId,
+    allowedIdTokenIssuers: cfg.auth.allowedIdTokenIssuers,
+    customOAuth: { enabled: process.env.GOTRUE_CUSTOM_OAUTH_ENABLED !== 'false', maxProviders: Number(process.env.GOTRUE_CUSTOM_OAUTH_MAX_PROVIDERS) || 0 },
+    dbSchemas: cfg.api.schemas,
+    maxRows: cfg.api.maxRows,
+    autoExposeNewTables: cfg.api.autoExposeNewTables,
+    allowTxOverride: cfg.api.allowTxOverride,
+    realtime: cfg.realtime,
+    storageFileSizeLimit: cfg.storage.fileSizeLimit,
+    storageQuotaBytes,
+    cdn: cdnFromEnv(),
+    buckets: cfg.storage.buckets,
+    vectorBuckets: cfg.storage.vector,
+    migrations: project.migrations,
+    seedSql: project.seedSql,
+    functions,
+    deployFunctions: deployReceiver(functions, deployToken),
+    functionEnv,
+    webhooks,
+    storageDriver,
+    s3: s3SettingsFromEnv(cfg.storage.s3ProtocolEnabled),
+    log: (msg) => console.log(`  ${msg}`),
+  })
+
+  if (opts.command === 'migrate') {
+    const applied = await backend.db.listAppliedMigrations()
+    console.log(`${applied.length} migration(s) applied.`)
+    const failed = backend.db.migrationFailure
+    if (failed) {
+      // `start` keeps serving past a failed migration; an explicit migrate must
+      // still fail loudly so scripts and CI see it.
+      console.error(`migration failed: ${failed.name}: ${failed.error}`)
+      await backend.close()
+      process.exit(1)
+    }
+    await backend.close()
+    return
+  }
+
+  if (opts.command === 'status') {
+    const applied = await backend.db.listAppliedMigrations()
+    if (applied.length === 0) console.log('no migrations applied')
+    for (const m of applied) console.log(`${m.version}  ${m.name ?? ''}`)
+    const failed = backend.db.migrationFailure
+    if (failed) console.log(`FAILED  ${failed.name}: ${failed.error}`)
+    await backend.close()
+    return
+  }
+
+  if (opts.command === 'storage') {
+    await storageDriver.sync(backend.db, (m) => console.log(`  ${m}`))
+    console.log('  every bucket is where the settings say')
+    await backend.close()
+    return
+  }
+
+  await storageDriver.check(backend.db).catch(async (e) => {
+    await backend.close()
+    throw e
+  })
+  const server = await serve(backend, { port, host: opts.host })
+  functions.watch(async () => {
+    const before = functionEnv
+    functionEnv = { ...cfg.functionSecrets, ...(await loadFunctionEnv(opts.dir)) }
+    backend.functions.setSecrets(functionEnv, before)
+  })
+  const studio = cfg.studio.enabled ? openStudio(backend, opts, cfg, { port, siteUrl, apiExternalUrl }) : null
+  // the port and the database are ours, so no other server is receiving into this folder
+  await localFiles.clearStaging((key) => backend.keepsPiece(key))
+  console.log(`
+  bunbase running
+
+           API URL: ${server.url}
+            Studio: ${studio ? `${studio.url}${isNetworkExposed(opts.host) ? '  (password: the service_role key)' : ''}` : 'off'}
+             Email: ${sendEmailHook || mailer ? mailDescription : isNetworkExposed(opts.host) ? 'NOT CONFIGURED - no auth email is sent, and /inbox is off on a network-exposed host' : `dev inbox at ${server.url}/inbox (not delivered)`}
+    Mail templates: ${Object.keys(emailTemplates).length ? Object.keys(emailTemplates).join(', ') : 'built-in defaults'}
+               SMS: ${smsDescription}
+          Site URL: ${siteUrl}${apiExternalUrl === siteUrl ? '' : `\n      API external: ${apiExternalUrl}`}
+    Redirects to: ${uriAllowList.length ? uriAllowList.join(', ') : 'the site URL origin only'}
+            Engine: ${opts.engine === 'native' ? `native postgres (${dataDir})` : opts.engine === 'pgmem' ? 'pg-mem (in-memory, lite)' : `PGlite (${opts.memory ? 'in-memory' : dataDir})`}
+           Storage: ${storageName}
+        Migrations: ${project.migrations.length} file(s)
+         Functions: ${functions.size > 0 ? [...functions.keys()].join(', ') : 'none'}
+    OAuth providers: ${Object.keys(cfg.auth.oauthProviders).length ? Object.keys(cfg.auth.oauthProviders).join(', ') : 'none'}
+          Webhooks: ${webhooks.length ? webhooks.map((w) => w.table).join(', ') : 'none'}
+
+   publishable key: ${backend.publishableKey}
+        secret key: ${backend.secretKey}
+          anon key: ${backend.anonKey}
+  service_role key: ${backend.serviceRoleKey}
+${
+    backend.s3
+      ? `
+       S3 endpoint: ${server.url}/storage/v1/s3  (path-style)
+     S3 access key: ${backend.s3.accessKeyId}
+     S3 secret key: ${backend.s3.secretAccessKey}
+         S3 region: ${backend.s3.region}
+`
+      : `
+       S3 endpoint: off ([storage.s3_protocol] enabled = false or BUNBASE_S3_ENABLED=false)
+`
+  }
+  ${
+    opts.secretFrom === 'own'
+      ? 'Same keys every start. Keep the service_role key, which can do everything, on your own servers:'
+      : process.env.NODE_ENV === 'production'
+      ? 'Keys are unique per start (NODE_ENV=production). For your env:'
+      : 'Same keys every start - safe to commit. Drop into .env.local:'
+  }
+    SUPABASE_URL=${server.url}
+    SUPABASE_ANON_KEY=${backend.anonKey}
+    SUPABASE_SERVICE_ROLE_KEY=${backend.serviceRoleKey}
+
+  Use with supabase-js:
+    const supabase = createClient('${server.url}', '<anon key>')
+`)
+
+  // Lets the other commands see that this project is being served, on engines that
+  // advertise nothing themselves (wasm, pgmem). The native engine is discoverable
+  // through postgres's own postmaster.pid, but writing it for every engine keeps
+  // one answer to "is a server up?".
+  writeServerLock(opts.dir, { engine: opts.engine, host: opts.host, port })
+
+  // Fired after the server is already serving and deliberately not awaited, so a
+  // slow or unreachable registry delays nothing.
+  void printUpdateNotice(BUNBASE_VERSION)
+
+  const shutdown = async () => {
+    console.log('\nshutting down…')
+    removeServerLock(opts.dir)
+    await studio?.close().catch(() => {})
+    await server.close().catch(() => {})
+    await backend.close().catch(() => {})
+    process.exit(0)
+  }
+  // A hard exit (uncaught crash) would otherwise leave the marker behind; readers
+  // check the pid so it is not fatal, but clearing it keeps things tidy.
+  process.once('exit', () => removeServerLock(opts.dir))
+  process.on('SIGINT', shutdown)
+  process.on('SIGTERM', shutdown)
+}

@@ -1,0 +1,7 @@
+{
+  "header": "# Changelog\n\nWritten from the commit messages at each release: see [docs/releasing.md](docs/releasing.md).\n",
+  "bumpFiles": [
+    { "filename": "package.json", "type": "json" },
+    { "filename": "src/types.ts", "updater": "scripts/version-updater.cjs" }
+  ]
+}

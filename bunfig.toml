@@ -1,0 +1,7 @@
+[run]
+# run package tools (tsc, vite, …) on Bun even when they ask for node
+bun = true
+
+[test]
+root = "./test"
+preload = ["./test/setup.ts"]
