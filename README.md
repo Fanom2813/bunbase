@@ -96,6 +96,19 @@ To use a PostgreSQL server you already run: `--database-url postgres://user:pass
 
 ## On a server
 
+Each [release](https://github.com/Fanom2813/bunbase/releases) has two downloads for Linux. Take one:
+
+```bash
+# 1. One program, compiled ahead of time. It needs nothing installed. For Intel and AMD servers.
+curl -fL https://github.com/Fanom2813/bunbase/releases/latest/download/bunbase-linux-x64.tar.gz | tar xz bunbase-linux-x64
+sudo install bunbase-linux-x64 /usr/local/bin/bunbase
+
+# 2. The package, not compiled, for a server that has Bun 1.5 or newer. Also for ARM servers.
+bun install -g https://github.com/Fanom2813/bunbase/releases/latest/download/bunbase.tgz
+```
+
+Then, in your project's folder, and not as root (PostgreSQL refuses that):
+
 ```bash
 bunbase start --prod
 ```
@@ -110,8 +123,8 @@ the same after a restart.
 - Set `BUNBASE_SITE_URL` to your app's address, and a mail server, for links in emails to work.
 - To choose the secret yourself, set `BUNBASE_JWT_SECRET`. With `--database-url` you have to.
 
-`bun run build:binary` makes a single program, `dist-bin/bunbase` that needs no Bun on the target machine. It holds Bunbase, compiled ahead of
-time, and Studio. The database engine is downloaded when it is first needed.
+To make the program yourself, on a Mac too: `bun run build:binary`, then `sudo install dist-bin/bunbase /usr/local/bin/bunbase`. It holds
+Bunbase and Studio. The database engine is downloaded when it is first needed.
 
 ## Inside your own program
 

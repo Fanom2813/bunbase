@@ -36,4 +36,4 @@ jobs:
         run: |
           awk -v v="${GITHUB_REF_NAME#v}" '/^##+ \[?[0-9]/ { on = index($0, "[" v "]") || index($0, "# " v " ") ; next } on' CHANGELOG.md > notes.md
           case "$GITHUB_REF_NAME" in *-*) pre=--prerelease ;; *) pre= ;; esac
-          gh release create "$GITHUB_REF_NAME" dist-bin/*.tar.gz dist-bin/checksums.txt --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md $pre
+          gh release create "$GITHUB_REF_NAME" dist-bin/bunbase-linux-x64.tar.gz dist-bin/bunbase.tgz dist-bin/checksums.txt --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md $pre
