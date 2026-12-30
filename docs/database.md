@@ -1,0 +1,88 @@
+# Database, REST, realtime, extensions
+
+Anything not listed here works as in Supabase.
+
+## Engines
+
+Three engines, chosen by `--engine` or the default (`native` on darwin/linux x64/arm64, else `wasm`).
+
+- `native`: real PostgreSQL 17.7. Full fidelity, pgvector 0.8.2, and direct TCP access (below).
+- `wasm`: PGlite. Full SQL, no direct TCP port, and a time limit that does not stop a query.
+- `pgmem` (`--engine memory`): pure-JS subset. No RLS (policies are skipped), no PL/pgSQL, no cron or pgmq,
+  realtime and webhooks unfiltered, reduced introspection. Dev and previews only; `--prod` refuses it.
+
+## Direct Postgres (native engine only)
+
+Listens on `127.0.0.1:54322` (`[db] port`), user `postgres`, password random per project in `.bunbase/db-password`.
+Not Supabase's fixed `postgres`/`postgres`.
+
+```bash
+psql "postgresql://postgres:$(cat .bunbase/db-password)@127.0.0.1:54322/postgres"
+```
+
+Functions get `SUPABASE_DB_URL` (a socket URL on native, your URL with `--database-url`).
+
+## Extensions
+
+- `create extension` of an extension Bunbase lacks is **skipped with a NOTICE**, not an error, in migrations, seeds and
+  Studio. Functions from it fail later: check `pg_available_extensions` first.
+- `pg_cron`, `pg_net`, `supabase_vault`, `pgmq` are plain SQL (schemas `cron`, `net`, `vault`, `pgmq`); on native they are
+  listed and `create extension` works, elsewhere it is a no-op.
+
+## Cron (`cron.*`)
+
+Runs in-process, only while Bunbase is running. Schedules are UTC. `'N seconds'` is accepted. Service role only.
+
+```sql
+select cron.schedule('ping', '*/5 * * * *', $$ select net.http_post('https://example.com/hook', '{}'::jsonb) $$);
+select cron.schedule('tick', '30 seconds', 'insert into log(note) values (now()::text)');
+```
+
+## HTTP from SQL (`net.*`)
+
+`net.http_get`, `net.http_post`, `net.http_delete` queue the request; a worker sends it and writes the reply to
+`net._http_response`. Default timeout 5000 ms.
+
+**Refused**: `localhost`, private and loopback addresses, and numeric IP tricks. A cron job cannot call a function on
+this same machine by `127.0.0.1`; use a public URL.
+
+## Queues (`pgmq.*`)
+
+Subset: `create`, `send`, `read`, `pop`, `delete`, `archive`, `drop_queue`, `purge_queue`, `list_queues`.
+**Missing**: `send_batch`, `set_vt`, `metrics`, `read_with_poll`, partitioned queues.
+
+```sql
+select pgmq.create('jobs');
+select pgmq.send('jobs', '{"id": 1}'::jsonb);
+```
+
+## Vault
+
+Same API (`vault.create_secret`, `vault.decrypted_secrets`). Encryption key differs:
+
+- Default: derived from the JWT secret, with a warning. Set your own: `createBackend({ vaultKey: '...' })`.
+- Native engine: stored in `bunbase_vault.key` beside the data directory (mode 600), not in the database. So a direct `psql`
+  connection has Vault too, and the key is not in backups of the data directory.
+
+## Realtime
+
+Same client and protocol. Differences:
+
+- `realtime.send(payload jsonb, event text, topic text, private boolean default true)` is in SQL, as on Supabase.
+- Limits in `[realtime]` of `config.toml`: `private_only`, `max_channels_per_client`, `max_concurrent_users`.
+
+## REST (`/rest/v1`)
+
+PostgREST v14.18. Differences:
+
+- `[api] schemas`, `max_rows` and `auto_expose_new_tables` are read from `config.toml` while serving; no restart.
+
+## Settings that apply live
+
+| Setting | Applied |
+|---|---|
+| `[api] schemas`, `max_rows` in `config.toml` | live (file watched) |
+| Function files in `supabase/functions/` | live (reloaded on change) |
+| `supabase/functions/.env`, `[edge_runtime.secrets]` | live; a running function restarts with the new values |
+| Storage quota (`PUT /admin/v1/storage`) | live, persisted |
+| Everything else in `config.toml` | restart |

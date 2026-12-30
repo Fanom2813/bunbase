@@ -155,7 +155,10 @@ Helpers for servers, such as `serve`, `FsStorageDriver` and `loadSupabaseProject
 
 ## Documentation
 
-- [Compatibility with Supabase](docs/compatibility.md): what works, default limits, known gaps
+- [Getting started](docs/getting-started.md): install, start, ports, engines
+- [Differences from Supabase](docs/compatibility.md): the short list; the pages below hold the details
+- [CLI](docs/cli.md): commands only Bunbase has, what applies live
+- [Database](docs/database.md): engines, direct Postgres, cron, net, queues, Vault, realtime
 - [Auth](docs/auth.md): signing keys, phone sign-in
 - [Storage](docs/storage.md): access, files in S3 or R2, the S3 protocol, quotas, vector buckets, a CDN in front
 - [Edge Functions](docs/functions.md): plain Bun code, and how to bring functions over from Deno
