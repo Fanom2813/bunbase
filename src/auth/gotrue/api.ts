@@ -222,7 +222,7 @@ export class Call {
 
   /** Whether a typed code is the one that was sent, and may still be tried. */
   guess(stored: string, right: boolean): boolean {
-    return this.c.strict ? this.shared.limits.guess(stored, right) : right
+    return this.c.strict && this.c.guessLimit ? this.shared.limits.guess(stored, right) : right
   }
 
   /** What a link carries for a stored hash. Sealed, or a link made up for a guessed code would get round the limit on guesses. */

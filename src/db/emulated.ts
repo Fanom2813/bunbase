@@ -132,6 +132,83 @@ language sql set search_path = pgmq, pg_catalog, public as $pgmq$
   from pg_tables where schemaname = 'pgmq' and left(tablename, 2) = 'q_';
 $pgmq$;
 
+create or replace function pgmq.send_batch(queue_name text, msgs jsonb[], delay integer default 0)
+returns setof bigint language plpgsql set search_path = pgmq, pg_catalog, public as $pgmq$
+begin
+  if to_regclass(format('pgmq.%I', 'q_' || queue_name)) is null then perform pgmq.create(queue_name); end if;
+  return query execute format('insert into pgmq.%I (vt, message) select now() + make_interval(secs => $1), m from unnest($2) as m returning msg_id', 'q_' || queue_name)
+    using delay, msgs;
+end $pgmq$;
+
+create or replace function pgmq.set_vt(queue_name text, msg_id bigint, vt integer)
+returns setof pgmq.message_record language plpgsql set search_path = pgmq, pg_catalog, public as $pgmq$
+begin
+  return query execute format($fmt$
+    update pgmq.%I set vt = now() + make_interval(secs => $2) where msg_id = $1
+    returning msg_id, read_ct, enqueued_at, vt, message
+  $fmt$, 'q_' || queue_name) using msg_id, vt;
+end $pgmq$;
+
+create or replace function pgmq.read_with_poll(queue_name text, vt integer, qty integer, max_poll_seconds integer default 5, poll_interval_ms integer default 100)
+returns setof pgmq.message_record language plpgsql set search_path = pgmq, pg_catalog, public as $pgmq$
+declare
+  stop_at timestamptz := clock_timestamp() + make_interval(secs => max_poll_seconds);
+  got integer;
+begin
+  loop
+    return query select * from pgmq.read(queue_name, vt, qty);
+    get diagnostics got = row_count;
+    if got > 0 or clock_timestamp() >= stop_at then return; end if;
+    perform pg_sleep(poll_interval_ms::double precision / 1000);
+  end loop;
+end $pgmq$;
+
+create or replace function pgmq.delete(queue_name text, msg_ids bigint[])
+returns setof bigint language plpgsql set search_path = pgmq, pg_catalog, public as $pgmq$
+begin
+  return query execute format('delete from pgmq.%I where msg_id = any($1) returning msg_id', 'q_' || queue_name) using msg_ids;
+end $pgmq$;
+
+create or replace function pgmq.archive(queue_name text, msg_ids bigint[])
+returns setof bigint language plpgsql set search_path = pgmq, pg_catalog, public as $pgmq$
+begin
+  return query execute format($fmt$
+    with del as (delete from pgmq.%I where msg_id = any($1) returning *)
+    insert into pgmq.%I (msg_id, read_ct, enqueued_at, vt, message)
+    select msg_id, read_ct, enqueued_at, vt, message from del returning msg_id
+  $fmt$, 'q_' || queue_name, 'a_' || queue_name) using msg_ids;
+end $pgmq$;
+
+do $$ begin
+  if not exists (select 1 from pg_type t join pg_namespace n on n.oid = t.typnamespace
+                 where t.typname = 'metrics_result' and n.nspname = 'pgmq') then
+    create type pgmq.metrics_result as (
+      queue_name text, queue_length bigint, newest_msg_age_sec integer, oldest_msg_age_sec integer,
+      total_messages bigint, scrape_time timestamptz, queue_visible_length bigint
+    );
+  end if;
+end $$;
+
+create or replace function pgmq.metrics(queue_name text)
+returns setof pgmq.metrics_result language plpgsql set search_path = pgmq, pg_catalog, public as $pgmq$
+begin
+  return query execute format($fmt$
+    select %L::text, count(*)::bigint,
+           extract(epoch from now() - max(enqueued_at))::integer, extract(epoch from now() - min(enqueued_at))::integer,
+           coalesce((select max(msg_id) from pgmq.%I), 0)::bigint, now(), count(*) filter (where vt <= now())::bigint
+    from pgmq.%I
+  $fmt$, queue_name, 'q_' || queue_name, 'q_' || queue_name);
+end $pgmq$;
+
+create or replace function pgmq.metrics_all()
+returns setof pgmq.metrics_result language plpgsql set search_path = pgmq, pg_catalog, public as $pgmq$
+declare q text;
+begin
+  for q in select l.queue_name from pgmq.list_queues() l loop
+    return query select * from pgmq.metrics(q);
+  end loop;
+end $pgmq$;
+
 do $$ begin
   if current_setting('bunbase.new_pgmq') = 'true' then
     grant execute on all functions in schema pgmq to service_role;
@@ -140,7 +217,7 @@ do $$ begin
     declare f regprocedure;
     begin
       for f in select oid from pg_proc where pronamespace = 'pgmq'::regnamespace
-        and proname in ('create', 'send', 'read', 'pop', 'delete', 'archive', 'drop_queue', 'purge_queue', 'list_queues')
+        and proname in ('create', 'send', 'send_batch', 'read', 'read_with_poll', 'pop', 'set_vt', 'delete', 'archive', 'drop_queue', 'purge_queue', 'list_queues', 'metrics', 'metrics_all')
       loop execute format('alter function %s security definer', f); end loop;
     end;
   end if;

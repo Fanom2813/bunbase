@@ -1,6 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
 import { createTestEnv, type TestEnv } from './helpers.js'
 
+// the five-guess lockout is opt-in (GoTrue only rate-limits verifying), and these tests are about it
+beforeAll(() => void (process.env.BUNBASE_OTP_GUESS_LIMIT = '1'))
+afterAll(() => void delete process.env.BUNBASE_OTP_GUESS_LIMIT)
+
 let env: TestEnv
 
 beforeAll(async () => {

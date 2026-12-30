@@ -178,7 +178,7 @@ verify_enabled = true
 
 # Files (/storage/v1).
 [storage]
-# The largest file, and all files together. Without these there is no limit.
+# The largest file: 50MiB unless set here ("0" for no limit). \`quota\` caps all files together; without it there is none.
 #file_size_limit = "50MiB"
 #quota = "10GiB"
 

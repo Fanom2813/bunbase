@@ -11,7 +11,8 @@
  * `tolerateExtensionStatements` wraps every *top-level* CREATE/DROP EXTENSION
  * statement in a `DO … EXCEPTION WHEN OTHERS` block (the same trick the
  * bootstrap uses for its own extension list), so an unavailable extension is
- * skipped with a NOTICE rather than aborting the migration. Extensions the
+ * skipped with a NOTICE rather than aborting the migration, when it is one Supabase has (a name it does not have is an
+ * error, as there). Extensions the
  * engine does bundle are still created normally, and the emulated schemas
  * created at bootstrap remain in place.
  *
@@ -111,6 +112,21 @@ const LEADING_TRIVIA = /^(?:\s|--[^\n]*\n?|\/\*[\s\S]*?\*\/)*/
 /** The extensions Bunbase has as plain SQL, so asking for them as an extension has nothing left to do. */
 export const EMULATED_EXTENSION = /^(?:create|drop)\s+extension\s+(?:if\s+(?:not\s+)?exists\s+)?"?(?:pg_cron|pg_net|supabase_vault|pgmq)"?(?![\w-])/i
 
+/**
+ * The extensions Supabase offers. A migration written for Supabase asks for these, so where the engine does not have one
+ * the statement is skipped with a notice. Any other name is a mistake (or not on Supabase either): Postgres says so, as it does there.
+ */
+const SUPABASE_EXTENSIONS = new Set(
+  `address_standardizer address_standardizer_data_us amcheck autoinc bloom btree_gin btree_gist citext cube dblink dict_int dict_xsyn earthdistance
+  file_fdw fuzzystrmatch hstore http hypopg index_advisor insert_username intarray isn lo ltree moddatetime orioledb pageinspect pg_backtrace
+  pg_buffercache pg_cron pg_freespacemap pg_graphql pg_hashids pg_hint_plan pg_ivm pg_jsonschema pg_net pg_partman pg_prewarm pg_repack
+  pg_stat_kcache pg_stat_monitor pg_stat_statements pg_surgery pg_tle pg_trgm pg_visibility pg_walinspect pgaudit pgcrypto pgjwt pgmq pgroonga
+  pgrouting pgsodium pgstattuple pgtap pgvector plcoffee pljava plls plpgsql plpgsql_check plrust plv8 postgres_fdw refint rum seg sslinfo
+  supabase_vault supautils tablefunc tcn timescaledb tsm_system_rows tsm_system_time unaccent uuid-ossp vector wrappers xml2 mysql_fdw tds_fdw`.split(/\s+/)
+)
+const extensionName = (stmt: string) => /^(?:create|drop)\s+extension\s+(?:if\s+(?:not\s+)?exists\s+)?"?([\w-]+)"?/i.exec(stmt)?.[1]?.toLowerCase()
+const knownToSupabase = (name: string) => SUPABASE_EXTENSIONS.has(name) || name.startsWith('postgis')
+
 function rewriteStatement(stmt: string, emulatedOnly = false): string {
   const trivia = LEADING_TRIVIA.exec(stmt)?.[0] ?? ''
   const rest = stmt.slice(trivia.length)
@@ -119,6 +135,8 @@ function rewriteStatement(stmt: string, emulatedOnly = false): string {
 
   // CREATE/DROP EXTENSION → wrap so an unavailable extension is skipped
   if (/^(?:create|drop)\s+extension\b/i.test(rest)) {
+    const wanted = extensionName(rest)
+    if (!wanted || !knownToSupabase(wanted)) return stmt // not an extension of Supabase's: an error is the right answer
     const semi = rest.lastIndexOf(';')
     const bare = (semi !== -1 && rest.slice(semi + 1).trim() === '' ? rest.slice(0, semi) : rest).trim()
     if (!bare) return stmt

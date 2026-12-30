@@ -1,7 +1,11 @@
-import { describe, expect, it } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
 import { createBackend, type MailMessage, type BunbaseBackend } from '../src/index.js'
 import { LIMITS } from '../src/auth/handler.js'
 import type { RateLimitRule } from '../src/auth/config.js'
+
+// the five-guess lockout is opt-in (GoTrue only rate-limits verifying), and these tests are about it
+beforeAll(() => void (process.env.BUNBASE_OTP_GUESS_LIMIT = '1'))
+afterAll(() => void delete process.env.BUNBASE_OTP_GUESS_LIMIT)
 
 /**
  * What bounds guessing a one-time code.

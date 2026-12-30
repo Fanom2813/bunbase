@@ -99,8 +99,19 @@ describe('signInWithOtp({ phone }) + verifyOtp type sms', () => {
     expect(replay.error?.code).toBe('otp_expired')
   })
 
-  it('locks the code after five wrong guesses', async () => {
+  it('does not void a code after wrong guesses, as GoTrue does not (BUNBASE_OTP_GUESS_LIMIT=1 does)', async () => {
     const { supabase, lastCode } = await boot()
+    await supabase.auth.signInWithOtp({ phone: '+15005550018' })
+    const code = lastCode()
+    for (let i = 0; i < 6; i++) await supabase.auth.verifyOtp({ phone: '+15005550018', token: '111111', type: 'sms' })
+    const ok = await supabase.auth.verifyOtp({ phone: '+15005550018', token: code, type: 'sms' })
+    expect(ok.error).toBeNull()
+  })
+
+  it('locks the code after five wrong guesses when BUNBASE_OTP_GUESS_LIMIT=1', async () => {
+    process.env.BUNBASE_OTP_GUESS_LIMIT = '1'
+    const { supabase, lastCode } = await boot()
+    delete process.env.BUNBASE_OTP_GUESS_LIMIT
     await supabase.auth.signInWithOtp({ phone: '+15005550008' })
     const code = lastCode()
     for (let i = 0; i < 5; i++) {

@@ -369,7 +369,8 @@ export async function runProject(opts: CliOptions): Promise<void> {
     autoExposeNewTables: cfg.api.autoExposeNewTables,
     allowTxOverride: cfg.api.allowTxOverride,
     realtime: cfg.realtime,
-    storageFileSizeLimit: cfg.storage.fileSizeLimit,
+    // 50 MiB unless the file says otherwise, as in the config.toml `supabase init` writes; "0" lifts it (ours)
+    storageFileSizeLimit: cfg.storage.fileSizeLimit === undefined ? 50 * 1024 * 1024 : cfg.storage.fileSizeLimit || undefined,
     storageQuotaBytes,
     cdn: cdnFromEnv(),
     buckets: cfg.storage.buckets,

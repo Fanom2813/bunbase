@@ -117,6 +117,8 @@ export function gotrueConfig(c: AuthConfig): Config {
     ...base,
     uriAllowList: c.uriAllowList ?? [], anyRedirect: !c.enforceRedirectAllowList,
     strict: true,
+    // GoTrue only rate-limits verifying (`[auth.rate_limit] token_verifications`); BUNBASE_OTP_GUESS_LIMIT=1 also voids a code after five wrong guesses
+    guessLimit: process.env.BUNBASE_OTP_GUESS_LIMIT === '1',
     get disableSignup() { return s.disableSignup },
     jwt: { ...base.jwt, exp: c.jwtExpiry, keys: c.signingKeys ?? [] },
     external: {

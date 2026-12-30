@@ -7,7 +7,6 @@
  */
 import type { Database } from '../db/database.js'
 import { IntervalLoop } from '../loop.js'
-import { privateHost } from './address.js'
 import { onWakeup, SAFETY_POLL_MS } from '../db/wakeup.js'
 
 /** Requests out at once, so that a slow receiver doesn't hold up the others. */
@@ -37,9 +36,11 @@ export function blockedNetTarget(rawUrl: string): string | null {
   }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return `unsupported scheme: ${u.protocol}`
   const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '')
-  if (host === 'localhost' || host.endsWith('.localhost')) return 'blocked host: localhost'
-  // addresses only: a name such as host.docker.internal is one a project may well call
-  if ((host === '' || host.includes(':') || /^[\d.]+$/.test(host)) && privateHost(host)) return `blocked host: ${host}`
+  // As pg_net on Supabase: this server's own address and a private network are fine to call (a cron job calling a function
+  // of this same project is the common case). Only link-local addresses stay closed: 169.254.169.254 is where a cloud host
+  // hands out its credentials, and nothing a project wants to call lives there.
+  // (also the other clouds' metadata addresses: AWS over IPv6, Alibaba, and the IPv4 one in its mapped and NAT64 spellings)
+  if (/^169\.254\.\d+\.\d+$/.test(host) || host === '100.100.100.200' || /^fe[89ab][0-9a-f]:/.test(host) || /^fd00:ec2:/.test(host) || /^(?:::ffff:|64:ff9b::)(?:a9fe:[0-9a-f]+|6464:64c8)$/.test(host)) return `blocked host: ${host} (link-local or cloud metadata)`
   // Reject alternate numeric encodings of an IP that pass the literal checks but
   // still reach a real address - http://2130706433 and http://0x7f000001 both
   // connect to 127.0.0.1. A genuine DNS name contains a letter and is not

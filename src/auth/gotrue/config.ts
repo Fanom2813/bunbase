@@ -60,12 +60,14 @@ export interface Config {
   anyRedirect: boolean
   disableSignup: boolean
   /**
-   * More than GoTrue does (all of it refuses something that GoTrue lets pass, or says better what is wrong): a code is void after five wrong guesses (the link sent with it is not, and has a seal so that nobody can make one for a guess), a failed sign-in is in the audit log,
+   * More than GoTrue does (all of it refuses something that GoTrue lets pass, or says better what is wrong): a failed sign-in is in the audit log,
    * and asking twice for the recovery of an account that doesn't exist is refused as it is for one that does. An OAuth client can't bring addresses that run scripts or that hide a second one, nor a sign-in
    * service ones inside the network. A second factor ends the refresh token from before it. A session that was ended for a stolen
    * token stays ended, and a wallet's message is for the site it names, on localhost too.
    */
   strict: boolean
+  /** a code is void after five wrong guesses: not what GoTrue does (it leaves that to `token_verifications`), so only when asked for */
+  guessLimit: boolean
   auditToPostgres: boolean
   jwt: { secret: string; exp: number; aud: string; adminGroup: string; adminRoles: string[]; defaultGroup: string; issuer: string; keys: JWK[] }
   external: {
@@ -174,7 +176,7 @@ export interface Config {
 /** GoTrue's own defaults, with what no server can do without. */
 export function defaultConfig(o: { siteUrl: string; externalUrl: string; jwtSecret: string; sendMail: SendMail }): Config {
   return {
-    siteUrl: o.siteUrl, externalUrl: o.externalUrl, uriAllowList: [], anyRedirect: false, disableSignup: false, strict: false, auditToPostgres: true,
+    siteUrl: o.siteUrl, externalUrl: o.externalUrl, uriAllowList: [], anyRedirect: false, disableSignup: false, strict: false, guessLimit: false, auditToPostgres: true,
     jwt: { secret: o.jwtSecret, exp: 3600, aud: 'authenticated', adminGroup: 'admin', adminRoles: ['service_role', 'supabase_admin'], defaultGroup: 'authenticated', issuer: o.externalUrl, keys: [] },
     external: {
       email: { enabled: true, authorizedAddresses: [], magicLink: true }, phone: false, anonymous: false, providers: {}, flowStateExpiry: 300, iosBundleId: '', redirectUrl: '',

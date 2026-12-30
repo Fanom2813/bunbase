@@ -1,5 +1,9 @@
-import { describe, expect, it } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
 import { createBackend, type MailMessage } from '../src/index.js'
+
+// the five-guess lockout is opt-in (GoTrue only rate-limits verifying), and these tests are about it
+beforeAll(() => void (process.env.BUNBASE_OTP_GUESS_LIMIT = '1'))
+afterAll(() => void delete process.env.BUNBASE_OTP_GUESS_LIMIT)
 
 /**
  * A short code is a credential only together with the address it was sent to.

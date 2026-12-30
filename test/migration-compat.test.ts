@@ -145,6 +145,13 @@ describe('migration compatibility', () => {
 })
 
 describe('rewriteMigrationSql', () => {
+  it('skips an extension that Supabase has and the engine lacks, but a name Supabase does not have is an error', () => {
+    expect(rewriteMigrationSql('create extension if not exists hypopg;')).toContain('skipped extension')
+    expect(rewriteMigrationSql('create extension postgis_topology;')).toContain('skipped extension')
+    expect(rewriteMigrationSql('create extension "uuid-ossp";')).toContain('skipped extension')
+    expect(rewriteMigrationSql('create extension not_a_real_extension;')).toBe('create extension not_a_real_extension;')
+  })
+
   it('leaves create extension / concurrently alone inside dollar-quoted bodies', () => {
     const sql = `create function f() returns text language plpgsql as $$ begin return 'create extension foo; create index concurrently x'; end $$;`
     expect(rewriteMigrationSql(sql)).toBe(sql)

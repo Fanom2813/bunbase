@@ -82,7 +82,7 @@ It may be an https URL or `pg-functions://postgres/<schema>/<function>`.
 `BUNBASE_SMS_TEST_OTP="14152127777:123456,15005550006:0000"` adds numbers for every project on the server. A project's own
 entry wins on a clash.
 
-**Codes.** The code is void after five wrong guesses. This is stricter than GoTrue. A new code needs a new request.
+**Codes.** As in GoTrue, wrong guesses are limited only by `[auth.rate_limit] token_verifications`. `BUNBASE_OTP_GUESS_LIMIT=1` also voids a code after five wrong guesses (Bunbase only; a new code needs a new request).
 
 **WhatsApp.** `options: { channel: 'whatsapp' }` works only with Twilio or Twilio Verify as the provider.
 

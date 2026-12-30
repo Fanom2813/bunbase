@@ -2,9 +2,9 @@
 
 Anything not listed here works as in Supabase.
 
-## No size limit by default
+## Size limit
 
-Supabase's CLI sets 50 MiB; here there is none until you set one, globally or per bucket:
+50 MiB per file, as in the config.toml of `supabase init`. Set it globally or per bucket; `"0"` (Bunbase only) removes the global limit:
 
 ```toml
 # supabase/config.toml

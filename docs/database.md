@@ -24,8 +24,9 @@ Functions get `SUPABASE_DB_URL` (a socket URL on native, your URL with `--databa
 
 ## Extensions
 
-- `create extension` of an extension Bunbase lacks is **skipped with a NOTICE**, not an error, in migrations, seeds and
-  Studio. Functions from it fail later: check `pg_available_extensions` first.
+- In migrations and seeds, `create extension` of one that Supabase has and this engine lacks (`hypopg`, `postgis`...) is
+  **skipped with a NOTICE**, so a Supabase migration runs. A name Supabase does not have is an error, as there. Functions of a
+  skipped one fail later: check `pg_available_extensions` first.
 - `pg_cron`, `pg_net`, `supabase_vault`, `pgmq` are plain SQL (schemas `cron`, `net`, `vault`, `pgmq`); on native they are
   listed and `create extension` works, elsewhere it is a no-op.
 
@@ -43,13 +44,13 @@ select cron.schedule('tick', '30 seconds', 'insert into log(note) values (now():
 `net.http_get`, `net.http_post`, `net.http_delete` queue the request; a worker sends it and writes the reply to
 `net._http_response`. Default timeout 5000 ms.
 
-**Refused**: `localhost`, private and loopback addresses, and numeric IP tricks. A cron job cannot call a function on
-this same machine by `127.0.0.1`; use a public URL.
+Any address works, this machine's own included (a cron job can call `http://127.0.0.1:54321/functions/v1/x`). Only link-local
+addresses (`169.254.x.x`, `fe80::`, where a cloud host hands out its credentials) are refused.
 
 ## Queues (`pgmq.*`)
 
-Subset: `create`, `send`, `read`, `pop`, `delete`, `archive`, `drop_queue`, `purge_queue`, `list_queues`.
-**Missing**: `send_batch`, `set_vt`, `metrics`, `read_with_poll`, partitioned queues.
+Subset of pgmq 1.5: `create`, `send`, `send_batch`, `read`, `read_with_poll`, `pop`, `set_vt`, `delete`, `archive`, `drop_queue`,
+`purge_queue`, `list_queues`, `metrics`, `metrics_all`. **Missing**: partitioned and unlogged queues, message headers.
 
 ```sql
 select pgmq.create('jobs');

@@ -16,6 +16,40 @@ afterAll(async () => {
   await backend.close()
 })
 
+describe('pgmq: send_batch, set_vt, read_with_poll, metrics, batch delete and archive', () => {
+  const q = (fn: string, args: Record<string, unknown>) => supabase.schema('pgmq').rpc(fn, args)
+  it('behaves as pgmq 1.5 does', async () => {
+    await q('create', { queue_name: 'batch' })
+    const ids = await q('send_batch', { queue_name: 'batch', msgs: [{ n: 1 }, { n: 2 }, { n: 3 }] })
+    expect(ids.error).toBeNull()
+    expect((ids.data as number[]).length).toBe(3)
+
+    const m = await q('metrics', { queue_name: 'batch' })
+    expect(m.error).toBeNull()
+    expect(Number((m.data as any[])[0].queue_length)).toBe(3)
+    expect(((await q('metrics_all', {})).data as any[]).some((r) => r.queue_name === 'batch')).toBe(true)
+
+    const read = await q('read', { queue_name: 'batch', vt: 60, qty: 1 })
+    const first = (read.data as any[])[0]
+    const vt = await q('set_vt', { queue_name: 'batch', msg_id: first.msg_id, vt: 0 })
+    expect(vt.error).toBeNull()
+    expect(((await q('read', { queue_name: 'batch', vt: 60, qty: 10 })).data as any[]).length).toBe(3)
+
+    const [a, b] = ids.data as number[]
+    expect(((await q('delete', { queue_name: 'batch', msg_ids: [a] })).data as number[])).toEqual([a])
+    expect(((await q('archive', { queue_name: 'batch', msg_ids: [b] })).data as number[])).toEqual([b])
+  })
+
+  it('read_with_poll waits for a message and gives up after max_poll_seconds', async () => {
+    await q('create', { queue_name: 'poll' })
+    const t = Date.now()
+    const none = await q('read_with_poll', { queue_name: 'poll', vt: 30, qty: 1, max_poll_seconds: 1, poll_interval_ms: 100 })
+    expect(none.error).toBeNull()
+    expect((none.data as any[]).length).toBe(0)
+    expect(Date.now() - t).toBeGreaterThanOrEqual(900)
+  })
+})
+
 describe('pgmq queues (via supabase-js rpc)', () => {
   it('send → read → delete roundtrip', async () => {
     await supabase.schema('pgmq').rpc('create', { queue_name: 'jobs' })
