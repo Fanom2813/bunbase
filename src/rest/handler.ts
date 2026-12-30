@@ -168,7 +168,7 @@ export class RestHandler {
 
   /** The exposed schemas and row cap, changed while serving (config.toml was edited): no restart needed, as on Supabase. */
   setApi(o: { schemas?: string[]; maxRows?: number }): void {
-    this.exposedSchemas = o.schemas?.length ? o.schemas : ['public']
+    this.exposedSchemas = o.schemas ?? ['public']
     this.maxRows = o.maxRows
     this.postgrest?.setApi({ schemas: this.exposedSchemas, maxRows: o.maxRows })
   }

@@ -1,5 +1,5 @@
 /** `bunbase start`, and `migrate`, `status` and `storage sync`, which open the project the same way. */
-import { existsSync, watch } from 'node:fs'
+import { existsSync, readFileSync, watch } from 'node:fs'
 import { mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createBackend, createPgmemEngine, type BunbaseBackend } from '../index.js'
@@ -126,12 +126,14 @@ function watchApiSettings(dir: string, now: { schemas?: string[]; maxRows?: numb
     clearTimeout(soon)
     soon = setTimeout(() => {
       try {
+        // a file that is gone or empty changes nothing: only a config that reads is applied
+        if (!readFileSync(join(folder, 'config.toml'), 'utf8').trim()) throw new Error('the file is empty')
         const api = loadProjectConfig(dir).api
         const text = JSON.stringify([api.schemas, api.maxRows])
         if (text === known) return
         known = text
         apply(api)
-        console.log(`  config.toml: the API now exposes ${(api.schemas?.length ? api.schemas : ['public']).join(', ')}`)
+        console.log(`  config.toml: the API now exposes ${(api.schemas ?? ['public']).join(', ') || 'no schema'}`)
       } catch (e) {
         console.warn(`  warning: config.toml was not read, so the API settings stay as they are: ${(e as Error).message}`)
       }
