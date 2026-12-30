@@ -13,7 +13,7 @@ import { dirname, join } from 'node:path'
 import { sha256Hex } from '../crypto.js'
 import { CONNECT_MODULE, CONNECT_REPLACED } from './connect.js'
 import { StudioPack, writePack } from './pack.js'
-import { LOGO_LAYERS, LOGO_PNG, LOGO_SVG, LOGO_TOP, wordmark } from './logo.js'
+import { LOADER_PARTS, loaderStyle, LOGO_LAYERS, LOGO_PNG, LOGO_SVG, LOGO_TOP, wordmark } from './logo.js'
 import { ORANGE, THEME } from './theme.js'
 
 /** The Studio release Bunbase ships. To move to a newer one, change all three together. */
@@ -22,7 +22,7 @@ export const STUDIO_RELEASE = '2026.12.21-sha-0ceff90'
 const LAYER = 'sha256:86bb55d9b64a528c47582ac08fa9a3e255fb7b1925af56d443a9ebf27ceb4271'
 const PUBLIC_DIR = 'app/apps/studio/.output/public/'
 /** Raise when `customize` changes, so cached packs are rebuilt. */
-const REVISION = 10
+const REVISION = 11
 
 const PACK_NAME = `studio-${STUDIO_RELEASE}-${REVISION}.pack`
 
@@ -63,6 +63,22 @@ const REPLACED: { in: RegExp; from: RegExp; to: string }[] = [
   { in: /^assets\/exportNotebookToPdf/, from: /headerLogoText,children:`supabase`/g, to: 'headerLogoText,children:`bunbase`' },
   { in: /^assets\/exportNotebookToPdf/, from: /d:`M63\.7076[^`]*`,fill:`#3ECF8E`/g, to: `d:\`${LOGO_TOP}\`,fill:\`#ee8f32\`` },
   { in: /^assets\/exportNotebookToPdf/, from: /d:`M45\.317 2\.07103[^`]*`,fill:`#3ECF8E`/g, to: `d:\`${LOGO_LAYERS}\`,fill:\`#c9621f\`` },
+  // the outline that is traced while a page loads: in the page itself, in the app (the same, or React draws it again), and how it moves
+  {
+    in: /^_shell\.html$/,
+    from: /<svg [^>]*class="(_loading_\w+)"><path d="M30\.2571 [^>]*><\/path><\/svg>/g,
+    to: `<div class="$1">${'<i></i>'.repeat(LOADER_PARTS)}</div>`,
+  },
+  {
+    in: /^assets\/index-.*\.js$/,
+    from: /\(0,([\w$]+)\.jsx\)\(`svg`,\{width:`60`,height:`62`,[^{}]*className:([\w$.]+),children:\(0,[\w$]+\.jsx\)\(`path`,\{d:`M30\.2571 [^}]*\}\)\}\)/g,
+    to: `(0,$1.jsxs)(\`div\`,{className:$2,children:[${Array(LOADER_PARTS).fill('(0,$1.jsx)(`i`,{})').join(',')}]})`,
+  },
+  {
+    in: /^assets\/index-.*\.css$/,
+    from: /(\._loading_\w+) path\{[^}]*\}@keyframes (_dash_\w+)\{0%\{[^}]*\}to\{[^}]*\}\}/g,
+    to: loaderStyle('$1', '$2'),
+  },
   // Supabase's green, where it is not one of the stylesheet's variables
   // (a chart's second color is an orange already, so it gets another)
   { in: /^assets\/Charts\..*\.js$/, from: /`#3ECF8E`,`#DA760B`/g, to: `\`${ORANGE}\`,\`#2a9d8f\`` },
@@ -92,8 +108,8 @@ const PICTURES: { is: RegExp; body: string | Uint8Array }[] = [
     }),
   },
 ]
-/** The shape of Supabase's logo, wherever it is drawn. */
-const THEIR_LOGO = /M63\.70\d* 110\.28/
+/** The shape of Supabase's logo, wherever it is drawn: filled, and as the outline of its loading animation. */
+const THEIR_LOGO = /M63\.70\d* 110\.28|M30\.2571 4\.128/
 
 /** Fails when a new release moved something, instead of shipping it half-branded. */
 function rebrand(files: Map<string, Uint8Array>): void {

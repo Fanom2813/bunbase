@@ -42,3 +42,36 @@ export const wordmark = (textColor: string): string =>
 export const LOGO_TOP = 'M18 46C18 24 36 9 60 9s42 15 42 37A42 14 0 0 1 18 46Z'
 export const LOGO_LAYERS =
   'M23 60A42 13.5 0 0 0 97 60V70A37 13.5 0 0 1 23 70ZM23 83A42 13.5 0 0 0 97 83V93A37 13.5 0 0 1 23 93Z'
+
+/**
+ * The logo's outlines, which a short line runs around while a page loads: the bun and each layer on its own, as they do not touch.
+ * Each outline is a mask that stays, over a light that moves: around for the bun, and for a layer to the right along its upper edge
+ * and back along the lower one. Only transforms change, so the GPU does it alone, and it runs on smoothly while the browser is busy
+ * starting the app.
+ */
+const LAYER_EDGES = [60, 83].flatMap((y) => [`M23 ${y + 5}V${y}A42 13.5 0 0 0 97 ${y}V${y + 5}`, `M23 ${y + 5}V${y + 10}A37 13.5 0 0 0 97 ${y + 10}V${y + 5}`])
+const OUTLINES = [LOGO_TOP, ...LAYER_EDGES]
+export const LOADER_PARTS = OUTLINES.length
+
+/** The style of the loading animation: `box` holds one <i> for each outline. */
+export function loaderStyle(box: string, name: string): string {
+  const light = 'hsl(var(--brand-default))'
+  const masks = OUTLINES.map((d, i) => {
+    const svg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='10.6 7 98.8 102'><path d='${d}' fill='none' stroke='#000' stroke-width='3.3' stroke-linejoin='round'/></svg>`
+    const mask = `url("data:image/svg+xml,${encodeURIComponent(svg)}") center/100% 100%`
+    return `${box} i:nth-child(${i + 1}){-webkit-mask:${mask};mask:${mask}}`
+  })
+  return (
+    `${box}{position:relative;width:60px;height:62px}${box} i{position:absolute;inset:0;overflow:hidden}` +
+    // to the right: from where its head is at the left end, to where it has gone the width of the layer (78.2%) twice
+    `${box} i::before{content:"";position:absolute;top:0;bottom:0;left:-37.1%;width:48%;background:linear-gradient(90deg,#0000,${light} 50%);animation:${name} 1.3s linear infinite}` +
+    `@keyframes ${name}{to{transform:translateX(325.8%)}}` +
+    // back: the same in a mirror, half a round later
+    `${box} i:nth-child(2n+3){transform:scaleX(-1)}${box} i:nth-child(2n+3)::before{animation-delay:-.65s}` +
+    // around, pressed flat like the bun, and at its left end when the others are
+    `${box} i:first-child::before{left:-50%;width:200%;aspect-ratio:1;top:28%;bottom:auto;margin-top:-100%;background:conic-gradient(#0000 65%,${light} 82%);animation-name:${name}_turn;animation-delay:-.975s}` +
+    `@keyframes ${name}_turn{0%{transform:scaleY(.6) rotate(0)}to{transform:scaleY(.6) rotate(1turn)}}` +
+    masks.join('') +
+    `@media (prefers-reduced-motion:reduce){${box} i::before{inset:0!important;width:auto!important;margin:0!important;background:${light}!important;animation:none!important}}`
+  )
+}
