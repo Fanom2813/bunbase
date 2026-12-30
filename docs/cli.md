@@ -28,6 +28,8 @@ Flags: `--prod`, `--engine native|wasm|memory`, `--memory` (wasm only), `--datab
 `--storage local|s3`, `--storage-dir`, `--jwt-secret`, `--db-pool <n>`.
 `--prod` refuses `memory` and `--memory`. With `--database-url` the database is treated as shared: its bootstrap runs idempotently.
 
+- `bunbase service install | status | logs | uninstall`: run the manager as a systemd or launchd service, started at boot and after failures ([projects.md](projects.md#keep-it-running-service)).
+
 ## Not in Bunbase
 
 These Supabase CLI commands print "not available" or "unknown":

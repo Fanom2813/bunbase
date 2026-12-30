@@ -18,6 +18,7 @@ import { parseArgs, printHelp, resolveDataDir, type CliOptions } from './cli/opt
 import { refuseIfServerRunning, refuseIfUnshareableServer } from './cli/running-server.js'
 import { dbDump, dbQuery, functionsDelete, functionsDownload, functionsList, genKey, inspectRemote, isHosted, projects, pull, secrets, stop, storageFiles } from './cli/remote.js'
 import { s3SettingsFromEnv } from './cli/settings.js'
+import { service } from './cli/service.js'
 import { runProject } from './cli/start.js'
 import { createBackend, deriveS3Credentials, generateTypes } from './index.js'
 import { deriveApiKeys, deriveOpaqueKeys } from './jwt.js'
@@ -126,7 +127,7 @@ async function seed(opts: CliOptions): Promise<void> {
   await configPush(opts, (path) => path[0] === 'storage' && path[1] === 'buckets')
 }
 
-const COMMANDS: Record<string, Command> = { manager: manage, init, link, unlink, migration, config, pull, secrets, projects, stop, seed, start, engine: engineCommand, migrate: runProject, status: runProject, storage: storageSync, db, inspect: (opts) => (opts.positionals[0] === 'db' ? inspectRemote(opts) : inspect(opts)), gen: genTypes, functions, keys }
+const COMMANDS: Record<string, Command> = { manager: manage, service, init, link, unlink, migration, config, pull, secrets, projects, stop, seed, start, engine: engineCommand, migrate: runProject, status: runProject, storage: storageSync, db, inspect: (opts) => (opts.positionals[0] === 'db' ? inspectRemote(opts) : inspect(opts)), gen: genTypes, functions, keys }
 
 async function main(): Promise<void> {
   if (['--version', '-v', 'version'].includes(process.argv[2])) return console.log(BUNBASE_BUILD)

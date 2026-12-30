@@ -53,6 +53,22 @@ ssh -L 54320:127.0.0.1:54320 you@your-server
 Open the link `bunbase` printed on the server, set the password, then set the base domain in *Server settings*.
 Use `--host 0.0.0.0` only behind a firewall or proxy that you run yourself.
 
+## Keep it running (service)
+
+Bunbase only (Supabase has no such command). One command makes the manager, and so every project, start with the computer and
+start again 3 seconds after any failure, with no limit on the tries:
+
+```bash
+bunbase service install                  # add --host 0.0.0.0 / --port 8080 as for `bunbase`
+bunbase service status | logs | uninstall
+```
+
+- Linux: a systemd *user* service (`~/.config/systemd/user/bunbase.service`), plus `loginctl enable-linger` so it starts at boot
+  with nobody logged in. If that last step needs an administrator, the command prints the one line to run (`sudo loginctl enable-linger <user>`).
+- macOS: a launchd login item (`~/Library/LaunchAgents/dev.bunbase.manager.plist`); it starts when you log in. The log is `~/.bunbase/service.log`.
+- Run it as an ordinary user, not root (PostgreSQL does not run as root). Stopping it by hand (`systemctl --user stop bunbase`) is not a failure, so it stays stopped.
+- Updates still start the new build by themselves; the service does not change that. Projects keep their data when you uninstall.
+
 ## One project in a folder
 
 ```bash

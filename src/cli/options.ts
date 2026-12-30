@@ -271,6 +271,7 @@ Commands, for one project in a folder of its own:
   version    print the version of bunbase
   keys       print anon and service_role keys (--s3: the S3 access key, secret and region instead)
   gen types  print a TypeScript Database type for the schemas the API exposes (--schema a,b, or --all; --linked: the linked project's)
+  service    keep Bunbase running: install | status | logs | uninstall (systemd, launchd)
   engine     show the project's database engine
   engine install <native|wasm|memory>
              download an engine and use it for this project
