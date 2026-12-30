@@ -125,6 +125,8 @@ function openStudio(backend: BunbaseBackend, opts: CliOptions, cfg: ReturnType<t
       log: (msg) => console.log(`  ${msg}`),
     })
   } catch (e) {
+    // the manager sends the project's key to that port, so nobody else may have it: it starts the project again on others
+    if (managed) throw e
     // the API must not go down with it
     if ((e as { code?: string }).code !== 'EADDRINUSE') {
       console.warn(`  ⚠ Studio is off: ${(e as Error).message}`)

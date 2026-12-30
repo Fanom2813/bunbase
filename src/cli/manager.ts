@@ -25,7 +25,7 @@ function openBrowser(url: string): void {
 async function runningManager(file: string): Promise<string | undefined> {
   if (!existsSync(file)) return undefined
   const url = readFileSync(file, 'utf8').trim()
-  const res = await fetch(`${url}/health`, { signal: AbortSignal.timeout(2000) }).catch(() => null)
+  const res = await fetch(new URL('/health', url), { signal: AbortSignal.timeout(2000) }).catch(() => null)
   return ((await res?.json().catch(() => null)) as { name?: string } | null)?.name === 'bunbase' ? url : undefined
 }
 
@@ -45,8 +45,9 @@ export async function manage(opts: CliOptions): Promise<void> {
 
   const proxy = new Proxy({ home, log })
   const manager = startManager({ port, host: opts.host, projects, proxy, log })
-  writeFileSync(lock, manager.url)
   const first = !projects.settings.password
+  // (with a password set, the link for the first one leads to the login)
+  writeFileSync(lock, first ? manager.setupUrl : manager.url, { mode: 0o600 })
   console.log(`\n  bunbase ${BUNBASE_VERSION}\n\n    Open: ${first ? manager.setupUrl : manager.url}\n    Data: ${home}\n`)
   if (first && isNetworkExposed(opts.host)) console.log("    From another computer, put this server's address in place of localhost.\n")
   openBrowser(first ? manager.setupUrl : manager.url)

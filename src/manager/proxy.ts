@@ -130,30 +130,65 @@ const HELPER = '/usr/local/sbin/bunbase-nginx'
 
 /**
  * The program that changes root's nginx for the manager. It belongs to root, and takes only lines of "name port kind":
- * a file of nginx's setup that this user could write would make them root.
+ * a file of nginx's setup that this user could write would make them root. So it also refuses, each time, when anybody
+ * but root can change nginx, a file or module its setup reads, or a folder above one. `check` as argument does only that.
  */
-export function nginxHelper(nginx: string, file: string, ports: Ports = { http: 80, https: 443 }): string {
+export function nginxHelper(nginx: { program: string; main: string; prefix: string }, file: string, ports: Ports = { http: 80, https: 443 }): string {
   const part = (name: string, text: string) => `${name}() { sed -e "s/@HOST@/$1/g" -e "s/@PORT@/$2/g" <<'END'\n${text}\nEND\n}`
-  const block = (kind: 'plain' | 'local' | 'secure') => part(kind, nginxBlock('@HOST@', '@PORT@', kind, ports))
+  const block = (kind: 'plain' | 'local' | 'secure') => part(`${kind}_`, nginxBlock('@HOST@', '@PORT@', kind, ports))
   return `#!/bin/sh
 # Bunbase: writes ${file} from lines of "name port kind", and reloads nginx.
 set -eu
 PATH=/usr/sbin:/usr/bin:/sbin:/bin; LC_ALL=C; export PATH LC_ALL
 umask 022
 FILE='${file}'
-NGINX='${nginx}'
+NGINX='${nginx.program}'
+MAIN='${nginx.main}'
+PREFIX='${nginx.prefix}'
+SELF='${HELPER}'
+OWNER=0
+TOP=/
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+# "conf <path>" is read for what it includes, "path <path>" is only looked at
+printf '%s\\n' "path $SELF" "path $NGINX" "path $FILE" "conf $MAIN" > "$work/todo"; : > "$work/seen"
+add() { grep -Fqx -- "$1" "$work/seen" || { printf '%s\\n' "$1" >> "$work/seen"; printf '%s\\n' "$1" >> "$work/next"; }; }
+named() { tr ';{}' '\\n\\n\\n' < "$2" | sed -nE "s/^[[:space:]]*$1[[:space:]]+[\\"']?([^\\"']*[^\\"'[:space:]]).*/\\1/p"; }
+while [ -s "$work/todo" ]; do
+  : > "$work/next"
+  while read -r what path; do
+    at=$path
+    while :; do
+      if [ -L "$at" ] || [ -e "$at" ]; then
+        [ -n "$(find "$at" -prune -user "$OWNER" \\( -type l -o ! -perm -020 ! -perm -002 \\))" ] || { echo "$at can be changed by others than root, so nginx cannot be run as root for Bunbase" >&2; exit 3; }
+        if [ -L "$at" ]; then to=$(readlink "$at"); case "$to" in /*) ;; *) to="$(dirname "$at")/$to" ;; esac; add "path $to"; fi
+      fi
+      [ "$at" != "$TOP" ] && [ "$at" != / ] || break
+      at=$(dirname "$at")
+    done
+    if [ "$what" = conf ] && [ -f "$path" ] && [ -r "$path" ]; then
+      named include "$path" > "$work/names"
+      while read -r name; do
+        case "$name" in /*) ;; *) name="$(dirname "$MAIN")/$name" ;; esac
+        for found in $name; do add "conf $found"; done
+      done < "$work/names"
+      named load_module "$path" > "$work/names"
+      while read -r name; do case "$name" in /*) ;; *) name="$PREFIX/$name" ;; esac; add "path $name"; done < "$work/names"
+    fi
+  done < "$work/todo"
+  mv "$work/next" "$work/todo"
+done
+[ "\${1-}" != check ] || exit 0
 ${part('head_', NGINX_HEAD)}
 ${part('upstream_', nginxUpstream('@PORT@'))}
 ${block('plain')}
 ${block('local')}
 ${block('secure')}
-work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 head_ x 0 > "$work/new"; : > "$work/blocks"; : > "$work/ports"
 while read -r host port kind rest; do
   printf '%s\\n' "$host" | grep -Eqx '([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?' && [ "\${#host}" -le 253 ] || { echo "not a name: $host" >&2; exit 2; }
   printf '%s\\n' "$port" | grep -Eqx '[1-9][0-9]{3,4}' && [ "$port" -ge 1024 ] && [ "$port" -le 65535 ] || { echo "not a port: $port" >&2; exit 2; }
   [ -z "$rest" ] || { echo "too much on a line" >&2; exit 2; }
-  case "$kind" in plain|local|secure) "$kind" "$host" "$port" >> "$work/blocks" ;; *) echo "not a kind: $kind" >&2; exit 2 ;; esac
+  case "$kind" in plain|local|secure) "\${kind}_" "$host" "$port" >> "$work/blocks" ;; *) echo "not a kind: $kind" >&2; exit 2 ;; esac
   echo "$port" >> "$work/ports"
 done
 sort -u "$work/ports" | while read -r port; do upstream_ x "$port" >> "$work/new"; done
@@ -178,6 +213,7 @@ rm -f ${HELPER}
 cat > ${HELPER} <<'BUNBASE_HELPER'
 ${helper}BUNBASE_HELPER
 chown 0:0 ${HELPER}; chmod 755 ${HELPER}
+${HELPER} check || { rm -f ${HELPER} /etc/sudoers.d/bunbase; exit 1; }
 echo '${user} ALL=(root) NOPASSWD: ${HELPER} ""' > /etc/sudoers.d/bunbase
 chmod 440 /etc/sudoers.d/bunbase
 echo 'Done. Go back to Bunbase and press "Look again".'
@@ -327,7 +363,7 @@ export class Proxy {
     if (!folder) throw new Error(`${main} includes no folder like conf.d. Add this line inside its http { } block: include ${join(dirname(main), 'conf.d')}/*.conf;`)
     const file = join(folder, 'bunbase.conf')
     const status: ProxyStatus = { kind: 'nginx', canStart: false, automatic: true, taken: [] }
-    if (owner === 'other') return this.throughHelper(realpathSync(nginx), file, sites, certs, status)
+    if (owner === 'other') return this.throughHelper({ program: realpathSync(nginx), main, prefix }, file, sites, certs, status)
     const content = nginxConfig(sites, certs, this.opts.ports)
     const before = existsSync(file) ? readFileSync(file, 'utf8') : undefined
     if (before === content || (before === undefined && !sites.length)) return status
@@ -345,11 +381,13 @@ export class Proxy {
   }
 
   /** root's nginx, changed by {@link nginxHelper}. */
-  private throughHelper(nginx: string, file: string, sites: Site[], certs: string[], status: ProxyStatus): ProxyStatus {
+  private throughHelper(nginx: Parameters<typeof nginxHelper>[0], file: string, sites: Site[], certs: string[], status: ProxyStatus): ProxyStatus {
     const user = userInfo().username
-    if (![nginx, file].every((p) => /^[\w./+-]+$/.test(p)) || !/^[\w][\w.-]*$/.test(user)) throw new Error(`cannot be set up for the user ${user} with ${file}`)
+    if (![...Object.values(nginx), file].every((p) => /^[\w./+-]+$/.test(p)) || !/^[\w][\w.-]*$/.test(user)) throw new Error(`cannot be set up for the user ${user} with ${file}`)
     const helper = nginxHelper(nginx, file, this.opts.ports)
     if (!existsSync(HELPER) || readFileSync(HELPER, 'utf8') !== helper) {
+      const safe = run(['sh', '-c', helper, 'sh', 'check'])
+      if (!safe.ok) throw new Error(safe.text.slice(-600))
       const script = join(this.opts.home, 'nginx-setup.sh')
       writeFileSync(script, nginxSetup(helper, user), { mode: 0o600 })
       return { ...status, automatic: false, setup: `sudo sh '${script}'` }

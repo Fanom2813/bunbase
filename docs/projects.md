@@ -6,7 +6,8 @@
 bunbase
 ```
 
-This opens the manager in your browser, at [http://127.0.0.1:54320](http://127.0.0.1:54320). The first visit sets a password. Then press
+This opens the manager in your browser, at [http://127.0.0.1:54320](http://127.0.0.1:54320). The first visit sets a password, and
+needs the link that `bunbase` prints: run it again to see the link once more. Then press
 **New project** and give it a name: it gets its own PostgreSQL database, users, files and API keys, and opens in Studio.
 
 - **Each project is a Bunbase of its own**, with its own process and database. Apps talk to it directly, so the manager costs no
@@ -26,7 +27,8 @@ Bunbase looks for the web server on the same machine and adds each project to it
   is installed but not running, *Start Caddy* runs it for as long as Bunbase runs.
 - **nginx** needs one command, once, which *Server settings* shows: it installs a small program,
   owned by root, that writes one file, `bunbase.conf`, from names and ports, and reloads nginx.
-  Certificates come from certbot: run `sudo certbot certonly --nginx -d <domain>`, then press *Check HTTPS*.
+  It refuses when others than root can change nginx or its files,
+  as with nginx from Homebrew. Certificates come from certbot: run `sudo certbot certonly --nginx -d <domain>`, then press *Check HTTPS*.
 
 In *Server settings*, set the domain that projects get their addresses under: with `example.com`, the project `shop` answers at
 `https://shop.example.com`. Point `*.example.com` at the server first. A project can also have a domain of its own, in its settings,
@@ -43,4 +45,4 @@ The manager listens on the machine itself only. Open it the first time through S
 ssh -L 54320:127.0.0.1:54320 you@your-server
 ```
 
-Then open `http://127.0.0.1:54320`, set the password, and give the manager its own address in *Server settings*.
+Then open the link that `bunbase` printed on the server, set the password, and give the manager its own address in *Server settings*.

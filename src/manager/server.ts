@@ -36,7 +36,7 @@ export interface ManagerOptions {
 export interface RunningManager {
   url: string
   port: number
-  /** where the first password is set; from another computer it needs the token in it */
+  /** where the first password is set, with the token that allows it */
   setupUrl: string
   close(): Promise<void>
 }
@@ -168,6 +168,10 @@ export function startManager(opts: ManagerOptions): RunningManager {
       await connect()
       return { to: '/server' }
     }
+    if (path === '/server/check') {
+      if (!settings.managerDomain) throw new ManagerError('The manager has no address of its own yet.')
+      return { to: '/server', say: await check(settings.managerDomain) }
+    }
     if (path === '/server/caddy') {
       await proxy.startCaddy()
       settings.ownCaddy = true
@@ -186,11 +190,13 @@ export function startManager(opts: ManagerOptions): RunningManager {
         if (p.domain && p.domain === managerDomain) throw new ManagerError(`${managerDomain} already belongs to the project ${p.name}.`)
       }
       const before = new Map(all.map((p) => [p.ref, projects.apiUrl(p)]))
+      const managerBefore = settings.managerDomain
       Object.assign(settings, { baseDomain, managerDomain })
       projects.save()
       for (const p of all) if (projects.apiUrl(p) !== before.get(p.ref)) void projects.restart(p.ref)
+      const changed = managerDomain !== managerBefore
       await connect()
-      return { to: '/server', say: { ok: true, text: 'Saved.' } }
+      return { to: '/server', say: managerDomain && changed ? await check(managerDomain) : { ok: true, text: 'Saved.' } }
     }
     if (path === '/server/password') {
       if (!(await isPassword(form.get('current') ?? '', from))) throw new ManagerError('The current password is not right.')
@@ -273,6 +279,10 @@ export function startManager(opts: ManagerOptions): RunningManager {
     const { pathname: path } = url
     if (isCrossOrigin(req)) return Response.json({ message: 'Cross-origin request refused' }, { status: 403 })
     if (path === '/health') return Response.json({ name: 'bunbase', status: 'healthy' })
+    // on its public name the password and the login would be readable on the way
+    if (url.hostname === settings.managerDomain && !isLocalName(url.hostname) && req.headers.get('x-forwarded-proto') !== 'https') {
+      return new Response("HTTPS does not work here yet. Open Bunbase on the server itself, or through SSH, and press Check HTTPS in Server settings.", { status: 403 })
+    }
     if (path === '/manager/logo.svg') return new Response(LOGO_SVG, { headers: { 'content-type': 'image/svg+xml', 'cache-control': 'max-age=86400' } })
     // (Studio's files are public, and the login page uses its fonts)
     if (req.method === 'GET' && /^\/assets\/[\w.-]+\.woff2$/.test(path)) return studio(req, url)
@@ -288,11 +298,11 @@ export function startManager(opts: ManagerOptions): RunningManager {
     if (!settings.password) {
       if (path.startsWith('/api/')) return Response.json({ message: 'Set a password first' }, { status: 401 })
       if (path !== '/setup') return redirect('/setup')
-      // the first one here owns the server: that must be somebody on it, or with the link it printed
+      // The first one here owns the server, so it takes the link that was printed there. An address of this computer
+      // proves nothing: behind nginx with its usual settings, every visitor seems to come from here.
       const token = form.get('token') || url.searchParams.get('token') || ''
-      const here = isLoopback(address?.replace(/^::ffff:/, '') ?? '') && isLoopback(url.hostname) && !req.headers.has('x-forwarded-for')
-      if (!here && !safeEqualBytes(Buffer.from(token), Buffer.from(setupToken))) {
-        return new Response('Open the link that Bunbase printed when it started: it lets you set the first password.', { status: 403 })
+      if (!safeEqualBytes(Buffer.from(token), Buffer.from(setupToken))) {
+        return new Response('Open the link that Bunbase printed when it started: it lets you set the first password. To see it again, run bunbase once more.', { status: 403 })
       }
       if (!post) return html(enterPage(true, fonts, '/', token))
       try {
@@ -371,7 +381,7 @@ export function startManager(opts: ManagerOptions): RunningManager {
   return {
     url,
     port,
-    setupUrl: `${url}/setup${isLoopback(host) ? '' : `?token=${setupToken}`}`,
+    setupUrl: `${url}/setup?token=${setupToken}`,
     async close() {
       await server.stop(true)
       await projects.close()

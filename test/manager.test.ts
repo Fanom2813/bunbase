@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseArgs } from '../src/cli/options.js'
@@ -51,14 +51,21 @@ it('writes HTTPS for nginx only where there is a certificate', () => {
 })
 
 it("changes root's nginx only to a setup it writes itself, and puts back one that nginx refuses", () => {
-  const dir = mkdtempSync(join(tmpdir(), 'tb-helper-'))
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'tb-helper-')))
   const file = join(dir, 'bunbase.conf')
   const nginx = join(dir, 'nginx')
   const helper = join(dir, 'helper')
   writeFileSync(nginx, `#!/bin/sh\n! grep -q refused.com '${file}'\n`)
   chmodSync(nginx, 0o755)
-  writeFileSync(helper, nginxHelper(nginx, file))
-  const send = (lines: string) => Bun.spawnSync(['sh', helper], { stdin: Buffer.from(lines), stderr: 'pipe' }).exitCode
+  const main = join(dir, 'nginx.conf')
+  writeFileSync(main, 'load_module modules/a.so;\nhttp { include sites/*; include *.conf; }')
+  mkdirSync(join(dir, 'sites'))
+  // here this user takes root's place, and the folder that of /
+  const real = nginxHelper({ program: nginx, main, prefix: dir }, file)
+  writeFileSync(helper, real.replace('OWNER=0', `OWNER=${process.getuid!()}`).replace('TOP=/', `TOP='${dir}'`).replace(/SELF='.*'/, `SELF='${helper}'`))
+  // sh of Debian and Ubuntu, which knows less than others
+  const sh = Bun.which('dash') ?? 'sh'
+  const send = (lines: string) => Bun.spawnSync([sh, helper], { stdin: Buffer.from(lines), stderr: 'pipe' }).exitCode
   expect(send('a.com 2001 plain\nb.com 2002 secure\nc.localhost 2001 local\n')).toBe(0)
   const good = readFileSync(file, 'utf8')
   expect(good).toBe(nginxConfig([{ host: 'a.com', port: 2001 }, { host: 'b.com', port: 2002 }, { host: 'c.localhost', port: 2001 }], ['b.com']))
@@ -66,6 +73,29 @@ it("changes root's nginx only to a setup it writes itself, and puts back one tha
   for (const bad of ['a.com;} 2001 plain', 'a.com 80 plain', 'a.com 2001 other', 'a.com 2001 plain x', '../x 2001 plain', 'A.com 2001 plain', 'a/e;id 2001 plain', ' ', 'a.com 2001;1 plain']) expect(send(`${bad}\n`), bad).toBe(2)
   expect(send('refused.com 2001 plain\n')).toBe(1)
   expect(readFileSync(file, 'utf8')).toBe(good)
+
+  // never when others can change what root would run or read
+  const check = () => Bun.spawnSync([sh, helper, 'check'], { stderr: 'pipe' })
+  expect(check().exitCode).toBe(0)
+  const loose = (path: string) => {
+    chmodSync(path, 0o777)
+    const { exitCode, stderr } = check()
+    expect(exitCode, path).toBe(3)
+    expect(stderr.toString()).toContain('can be changed by others')
+    chmodSync(path, 0o755)
+  }
+  mkdirSync(join(dir, 'modules'))
+  mkdirSync(join(dir, 'elsewhere'))
+  for (const f of ['modules/a.so', 'elsewhere/site', 'elsewhere/part']) writeFileSync(join(dir, f), '')
+  writeFileSync(join(dir, 'elsewhere/site'), `server {\n  include '${dir}/elsewhere/part';\n}`)
+  symlinkSync('../elsewhere/site', join(dir, 'sites/site'))
+  for (const p of [nginx, helper, main, dir, 'sites', 'modules', 'modules/a.so', 'elsewhere', 'elsewhere/site', 'elsewhere/part']) loose(p.startsWith('/') ? p : join(dir, p))
+  expect(check().exitCode).toBe(0)
+  chmodSync(main, 0o777)
+  expect(send('a.com 2001 plain\n')).toBe(3)
+  expect(readFileSync(file, 'utf8')).toBe(good)
+  // as it is really installed: this folder is not root's
+  expect(Bun.spawnSync(['sh', '-c', real, 'sh', 'check'], { stderr: 'pipe' }).exitCode).toBe(process.getuid!() === 0 ? 0 : 3)
   rmSync(dir, { recursive: true, force: true })
 })
 
@@ -97,11 +127,13 @@ describe('manager', () => {
 
   it('asks for a password first, from this computer or with the printed link', async () => {
     expect((await call('/')).headers.get('location')).toBe('/setup')
-    expect((await call('/setup')).status).toBe(200)
-    // came through a proxy: may be anybody
-    expect((await call('/setup', { password: 'long enough', again: 'long enough' }, { 'x-forwarded-for': '9.9.9.9' })).status).toBe(403)
-    expect((await call('/setup', { password: 'short', again: 'short' })).status).toBe(400)
-    const res = await call('/setup', { password: 'long enough', again: 'long enough' })
+    const token = new URL(manager.setupUrl).searchParams.get('token')!
+    expect((await call(`/setup?token=${token}`)).status).toBe(200)
+    // an address of this computer may be a proxy's, for anybody
+    expect((await call('/setup')).status).toBe(403)
+    expect((await call('/setup', { password: 'long enough', again: 'long enough' })).status).toBe(403)
+    expect((await call('/setup', { password: 'short', again: 'short', token })).status).toBe(400)
+    const res = await call('/setup', { password: 'long enough', again: 'long enough', token })
     cookie = res.headers.get('set-cookie')!.split(';')[0]
     expect(res.headers.get('set-cookie')).toContain('HttpOnly; SameSite=Lax')
     expect((await call('/')).status).toBe(200)
@@ -126,6 +158,14 @@ describe('manager', () => {
     cookie = mine
     expect((await call('/new', { name: 'x' }, { origin: 'https://evil.test' })).status).toBe(403)
     expect(projects.list()).toHaveLength(0)
+  })
+
+  it('takes no password on a public name without HTTPS', async () => {
+    projects.settings.managerDomain = 'bunbase.example.com'
+    const at = (proto: string) => call('/login', { password: 'long enough' }, { host: 'bunbase.example.com', 'x-forwarded-proto': proto, 'x-forwarded-for': '2.2.2.2' })
+    expect((await at('http')).status).toBe(403)
+    expect((await at('https')).headers.get('set-cookie')).toContain('; Secure')
+    projects.settings.managerDomain = undefined
   })
 
   it('runs projects that know nothing of each other', { timeout: 120_000 }, async () => {
