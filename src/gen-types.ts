@@ -45,7 +45,25 @@ const JSON_TYPE = 'Json'
  * live database. Reads columns, enums, functions, and foreign keys, then formats
  * them into the Supabase-shaped type text ready to write to a .d.ts.
  */
-export async function generateTypes(db: Database, schema = 'public'): Promise<string> {
+export async function generateTypes(db: Database, schemas: string | string[] = 'public'): Promise<string> {
+  const list = [...new Set(Array.isArray(schemas) ? schemas : [schemas])]
+  const blocks: string[] = []
+  for (const schema of list.length > 0 ? list : ['public']) blocks.push(await schemaBlock(db, schema))
+  return `export type Json =
+  | string
+  | number
+  | boolean
+  | null
+  | { [key: string]: Json | undefined }
+  | Json[]
+
+export type Database = {
+${blocks.join('\n')}}
+`
+}
+
+/** One schema's entry of the `Database` type. */
+async function schemaBlock(db: Database, schema: string): Promise<string> {
   const enums = await loadEnums(db, schema)
   const enumNames = new Set(enums.map((e) => e.name))
   const cols = await loadColumns(db, schema)
@@ -141,16 +159,7 @@ export async function generateTypes(db: Database, schema = 'public'): Promise<st
   const fnsBlock = [...fnsByName].map(([n, o]) => fnBlock(n, o)).join('\n')
   const enumsBlock = enums.map((e) => `      ${ident(e.name)}: ${e.labels.map((l) => JSON.stringify(l)).join(' | ')}`).join('\n')
 
-  return `export type Json =
-  | string
-  | number
-  | boolean
-  | null
-  | { [key: string]: Json | undefined }
-  | Json[]
-
-export type Database = {
-  ${ident(schema)}: {
+  return `  ${ident(schema)}: {
     Tables: {
 ${tablesBlock || '      [_ in never]: never'}
     }
@@ -167,7 +176,6 @@ ${enumsBlock || '      [_ in never]: never'}
       [_ in never]: never
     }
   }
-}
 `
 }
 

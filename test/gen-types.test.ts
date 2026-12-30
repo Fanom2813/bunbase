@@ -28,6 +28,9 @@ create table posts (
 create function add_two(a int, b int) returns int language sql as $$ select a + b $$;
 
 -- interval/point start with "int"/"po" but must map to string, not number
+create schema extra;
+create table extra.things (id int primary key, label text);
+create function extra.make_thing(n int) returns int language sql as $$ select n $$;
 create function shift_window(win interval, origin point) returns int
   language sql as $$ select 1 $$;
 `
@@ -44,6 +47,15 @@ afterAll(async () => {
 })
 
 describe('gen types', () => {
+  it('several schemas make one Database type, each with its tables and functions', async () => {
+    const both = await generateTypes(backend.db, ['public', 'extra'])
+    expect(both).toContain('  public: {')
+    expect(both).toContain('  extra: {')
+    expect(both).toContain('things: {')
+    expect(both).toContain('make_thing: {')
+    expect((await generateTypes(backend.db, ['extra'])).includes('  public: {')).toBe(false)
+  })
+
   it('emits a Database type with Tables/Views/Functions/Enums', () => {
     expect(output).toContain('export type Database = {')
     expect(output).toContain('Tables: {')

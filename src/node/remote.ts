@@ -129,8 +129,10 @@ export function remoteAccess(opts: RemoteOptions): (req: Request, url: URL) => P
       }
       case 'GET /schema':
         return new Response(snapshotToJson(await snapshotSchema(db, schema)), { headers: { 'content-type': 'application/json' } })
-      case 'GET /types':
-        return new Response(await generateTypes(db, schema), { headers: { 'content-type': 'text/plain; charset=utf-8' } })
+      case 'GET /types': {
+        const typeSchemas = url.searchParams.getAll('schema').flatMap((x) => x.split(',')).filter(Boolean)
+        return new Response(await generateTypes(db, typeSchemas.length > 0 ? typeSchemas : schema), { headers: { 'content-type': 'text/plain; charset=utf-8' } })
+      }
     }
     return json(404, { message: `This Bunbase (${BUNBASE_BUILD}) does not have that: is it older than yours?` })
   }

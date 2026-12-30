@@ -114,7 +114,7 @@ export class StudioApi {
   }
 
   async types(schemas = this.schemas): Promise<string> {
-    return generateTypes(this.backend.db, schemas[0])
+    return generateTypes(this.backend.db, schemas)
   }
 
   async lints(): Promise<StudioSqlResult> {

@@ -325,4 +325,5 @@ export async function linkedPull(opts: CliOptions): Promise<void> {
 }
 
 /** `bunbase gen types --linked` */
-export const linkedTypes = async (opts: CliOptions): Promise<string> => (await ask(linked(opts.dir), '/types')).text()
+export const linkedTypes = async (opts: CliOptions, schemas: string[]): Promise<string> =>
+  (await ask(linked(opts.dir), `/types?${schemas.map((s) => `schema=${encodeURIComponent(s)}`).join('&')}`)).text()
