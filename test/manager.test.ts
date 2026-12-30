@@ -3,9 +3,11 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseArgs } from '../src/cli/options.js'
+import { projectsPage } from '../src/manager/pages.js'
 import { hostName, Projects } from '../src/manager/projects.js'
 import { caddyConfig, nginxConfig, nginxHelper, Proxy } from '../src/manager/proxy.js'
 import { startManager, type RunningManager } from '../src/manager/server.js'
+import { THEME } from '../src/studio/theme.js'
 
 const CLI = join(process.cwd(), 'src', 'cli.ts')
 const engine = process.env.BUNBASE_TEST_ENGINE === 'native' ? 'native' : 'wasm'
@@ -43,6 +45,13 @@ describe('Caddy', () => {
   })
 })
 
+it("has no colors of its own: they are Studio's variables, with one green set in one place", () => {
+  const { css, body } = /<style>(?<css>.*?)<\/style>(?<body>.*)/s.exec(projectsPage([], '[]', 'assets/index-x.css'))!.groups!
+  expect(css.match(/#[0-9a-f]{3,8}\b|\brgb|\boklch\(|hsl\((?!var)/gi)).toBeNull()
+  expect(body.replace(/<svg.*?<\/svg>/gs, '')).not.toMatch(/#[0-9a-f]{6}/i)
+  expect(THEME).toContain('--primary-solid')
+})
+
 it('writes HTTPS for nginx only where there is a certificate', () => {
   const text = nginxConfig([{ host: 'a.com', port: 1 }, { host: 'b.com', port: 2 }], ['a.com'])
   expect(text.match(/listen 443 ssl/g)).toHaveLength(1)
@@ -58,7 +67,7 @@ it("changes root's nginx only to a setup it writes itself, and puts back one tha
   writeFileSync(nginx, `#!/bin/sh\n! grep -q refused.com '${file}'\n`)
   chmodSync(nginx, 0o755)
   const main = join(dir, 'nginx.conf')
-  writeFileSync(main, 'load_module modules/a.so;\nhttp { include sites/*; include *.conf; }')
+  writeFileSync(main, 'load_module modules/ngx_stream_module.so;\nhttp { include sites/*; include *.conf; }')
   mkdirSync(join(dir, 'sites'))
   // here this user takes root's place, and the folder that of /
   const real = nginxHelper({ program: nginx, main, prefix: dir }, file)
@@ -86,13 +95,13 @@ it("changes root's nginx only to a setup it writes itself, and puts back one tha
   }
   mkdirSync(join(dir, 'modules'))
   mkdirSync(join(dir, 'elsewhere'))
-  for (const f of ['modules/a.so', 'elsewhere/site', 'elsewhere/part']) writeFileSync(join(dir, f), '')
+  for (const f of ['modules/ngx_stream_module.so', 'elsewhere/site', 'elsewhere/part']) writeFileSync(join(dir, f), '')
   writeFileSync(join(dir, 'elsewhere/site'), `server { # see below\n  include # here\n '${dir}/elsewhere/part';\n}`)
   symlinkSync('../elsewhere/site', join(dir, 'sites/site'))
-  for (const p of [nginx, helper, main, dir, 'sites', 'modules', 'modules/a.so', 'elsewhere', 'elsewhere/site', 'elsewhere/part']) loose(p.startsWith('/') ? p : join(dir, p))
+  for (const p of [nginx, helper, main, dir, 'sites', 'modules', 'modules/ngx_stream_module.so', 'elsewhere', 'elsewhere/site', 'elsewhere/part']) loose(p.startsWith('/') ? p : join(dir, p))
   expect(check().exitCode).toBe(0)
   const plain = readFileSync(main, 'utf8')
-  for (const odd of [`include "${dir}/a b/x";`, "include 'x;y';", 'include a\\ b;', "include /x/o'b/y;", 'load_module modules/ngx_http_lua_module.so;', 'content_by_lua_file x;', 'http{perl_require x.pm;}', '"init_by_lua_file" x.lua;', "lua_package_path '/x/?.lua;;';"]) {
+  for (const odd of [`include "${dir}/a b/x";`, "include 'x;y';", 'include a\\ b;', "include /x/o'b/y;", 'load_module modules/ngx_http_lua_module.so;', 'load_module modules/ngx_http_js_module.so;', 'js_import x.js;', 'content_by_lua_file x;', 'http{perl_require x.pm;}', '"init_by_lua_file" x.lua;', "lua_package_path '/x/?.lua;;';"]) {
     writeFileSync(main, `${plain}\n${odd}`)
     expect(check().stderr.toString(), odd).toContain('cannot be checked')
   }

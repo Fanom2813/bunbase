@@ -4,7 +4,7 @@
  * Studio (https://github.com/supabase/supabase, Copyright Supabase, Apache License
  * 2.0) is a static app plus a small server. Only the static app is taken, from the
  * official container image; `api.ts` does the server's work. Changes made here:
- * Bunbase's name and logo in place of Supabase's, its license added, and files nothing uses left out.
+ * Bunbase's name, logo and green (theme.ts) in place of Supabase's, its license added, and files nothing uses left out.
  */
 import { existsSync } from 'node:fs'
 import { mkdir, readdir, rename, rm } from 'node:fs/promises'
@@ -13,6 +13,7 @@ import { dirname, join } from 'node:path'
 import { sha256Hex } from '../crypto.js'
 import { StudioPack, writePack } from './pack.js'
 import { LOGO_LAYERS, LOGO_PNG, LOGO_SVG, LOGO_TOP, wordmark } from './logo.js'
+import { GREEN, THEME } from './theme.js'
 
 /** The Studio release Bunbase ships. To move to a newer one, change all three together. */
 export const STUDIO_RELEASE = '2026.12.21-sha-0ceff90'
@@ -20,7 +21,7 @@ export const STUDIO_RELEASE = '2026.12.21-sha-0ceff90'
 const LAYER = 'sha256:86bb55d9b64a528c47582ac08fa9a3e255fb7b1925af56d443a9ebf27ceb4271'
 const PUBLIC_DIR = 'app/apps/studio/.output/public/'
 /** Raise when `customize` changes, so cached packs are rebuilt. */
-const REVISION = 6
+const REVISION = 7
 
 const PACK_NAME = `studio-${STUDIO_RELEASE}-${REVISION}.pack`
 
@@ -42,7 +43,7 @@ const UNUSED =
   /\.map$|^archive\/|^\.well-known\/|^favicon\/(archive|staging)\/|^img\/(vault(-dark|-light)?\.png|wrappers-(dark|light)\.png|eastwood-fatal-error\.svg)$/
 
 /** Says in a file that it is not as Supabase released it, as its license asks. */
-const CHANGED = 'Changed by Bunbase: name and logo. See /THIRD_PARTY_NOTICES.txt'
+const CHANGED = 'Changed by Bunbase: name, logo and colors. See /THIRD_PARTY_NOTICES.txt'
 
 /**
  * Supabase's name and logo are its trademarks, which its license does not give away: Studio carries Bunbase's own. What
@@ -61,6 +62,10 @@ const REPLACED: { in: RegExp; from: RegExp; to: string }[] = [
   { in: /^assets\/exportNotebookToPdf/, from: /headerLogoText,children:`supabase`/g, to: 'headerLogoText,children:`bunbase`' },
   { in: /^assets\/exportNotebookToPdf/, from: /d:`M63\.7076[^`]*`,fill:`#3ECF8E`/g, to: `d:\`${LOGO_TOP}\`,fill:\`#ee8f32\`` },
   { in: /^assets\/exportNotebookToPdf/, from: /d:`M45\.317 2\.07103[^`]*`,fill:`#3ECF8E`/g, to: `d:\`${LOGO_LAYERS}\`,fill:\`#c9621f\`` },
+  // Supabase's green, where it is not one of the stylesheet's variables
+  { in: /^assets\/.*\.js$/, from: /#3ECF8E/gi, to: GREEN },
+  { in: /^assets\/index-.*\.css$/, from: /#24b47e/g, to: 'var(--primary)' },
+  { in: /^assets\/index-.*\.css$/, from: /$(?![\s\S])/, to: THEME },
 ]
 
 /** Pictures of Supabase's own logo, by what they become. The icon beside its client library stays: it stands for that library. */
@@ -98,7 +103,7 @@ function rebrand(files: Map<string, Uint8Array>): void {
   }
   const hits = REPLACED.map(() => 0)
   for (const [path, body] of files) {
-    if (!/^_shell\.html$|^assets\/.*\.js$/.test(path)) continue
+    if (!/^_shell\.html$|^assets\/.*\.(js|css)$/.test(path)) continue
     const before = Buffer.from(body).toString()
     let text = before
     REPLACED.forEach((r, i) => {
@@ -107,9 +112,21 @@ function rebrand(files: Map<string, Uint8Array>): void {
       if (after !== text) hits[i]++
       text = after
     })
-    if (text !== before) files.set(path, Buffer.from(path.endsWith('.js') ? `/* ${CHANGED} */\n${text}` : `${text}<!-- ${CHANGED} -->`))
+    if (text !== before) files.set(path, Buffer.from(/\.(js|css)$/.test(path) ? `/* ${CHANGED} */\n${text}` : `${text}<!-- ${CHANGED} -->`))
   }
   REPLACED.forEach((r, i) => expect(hits[i], r.from))
+  // Browsers keep files under assets/ for a year, so a stylesheet that changed needs another name.
+  const sheet = [...files.keys()].filter((path) => /^assets\/index-.*\.css$/.test(path))
+  if (sheet.length !== 1) throw new Error(`Studio ${STUDIO_RELEASE}: ${sheet.length} main stylesheets`)
+  const name = sheet[0].slice('assets/'.length)
+  const renamed = name.replace(/\.css$/, `-${REVISION}.css`)
+  files.set(`assets/${renamed}`, files.get(sheet[0])!)
+  files.delete(sheet[0])
+  for (const [path, body] of files) {
+    if (!/\.(js|html)$/.test(path)) continue
+    const text = Buffer.from(body).toString()
+    if (text.includes(name)) files.set(path, Buffer.from(text.replaceAll(name, renamed)))
+  }
   for (const [path, body] of files) {
     if (!/\.(js|html|svg)$/.test(path) || path === 'img/libraries/supabase-icon.svg') continue
     if (THEIR_LOGO.test(Buffer.from(body).toString())) throw new Error(`Studio ${STUDIO_RELEASE}: Supabase's logo is still in ${path}`)

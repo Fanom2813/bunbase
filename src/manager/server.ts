@@ -6,7 +6,7 @@ import { ORG, PROJECT } from '../studio/api.js'
 import { openStudio } from '../studio/release.js'
 import type { StudioPack } from '../studio/pack.js'
 import { isCrossOrigin, isLoopback, SECURITY, studioPages } from '../studio/server.js'
-import { enterPage, newPage, projectPage, projectsPage, serverPage, type Fonts, type Notice, type ProjectView } from './pages.js'
+import { enterPage, newPage, projectPage, projectsPage, serverPage, type Notice, type ProjectView } from './pages.js'
 import { hostName, isLocalName, ManagerError, type Project, type Projects } from './projects.js'
 import { checkAddress, type Proxy, type Site } from './proxy.js'
 
@@ -58,9 +58,10 @@ export function startManager(opts: ManagerOptions): RunningManager {
   let pack: Promise<StudioPack> | undefined
   const open = () => (pack ??= (opts.pages ?? (() => openStudio(log)))().catch((e) => ((pack = undefined), Promise.reject(e))))
   const studio = studioPages(open, log, INJECT)
-  let fonts: Fonts = {}
+  /** Studio's stylesheet, which our pages use too */
+  let css: string | undefined
   void open().then(
-    (p) => (fonts = { text: p.find('assets/InterVariable-', '.woff2'), heading: p.find('assets/manrope-latin-wght', '.woff2') }),
+    (p) => (css = p.find('assets/index-', '.css')),
     (e: Error) => log(`Studio's pages are not available: ${e.message}`)
   )
 
@@ -145,15 +146,15 @@ export function startManager(opts: ManagerOptions): RunningManager {
       notices.delete(key)
       return n
     }
-    if (url.pathname === '/') return html(projectsPage(projects.list().map(view), states(), fonts, notice()))
-    if (url.pathname === '/new') return html(newPage(fonts))
+    if (url.pathname === '/') return html(projectsPage(projects.list().map(view), states(), css, notice()))
+    if (url.pathname === '/new') return html(newPage(css))
     if (url.pathname === '/server') {
       await connect()
-      return html(serverPage(settings, proxy.status, fonts, notice()))
+      return html(serverPage(settings, proxy.status, css, notice()))
     }
     if (url.pathname === '/manager/states') return new Response(states(), { headers: { 'cache-control': 'no-store' } })
     const p = projects.get(/^\/projects\/([^/]+)$/.exec(url.pathname)?.[1] ?? '')
-    return p && html(projectPage(view(p), proxy.status, states(), fonts, notice()))
+    return p && html(projectPage(view(p), proxy.status, states(), css, notice()))
   }
 
   /** What a form asks for. Returns where to go next, and what to say there. */
@@ -286,8 +287,8 @@ export function startManager(opts: ManagerOptions): RunningManager {
       return new Response("HTTPS does not work here yet. Open Bunbase on the server itself, or through SSH, and press Check HTTPS in Server settings.", { status: 403 })
     }
     if (path === '/manager/logo.svg') return new Response(LOGO_SVG, { headers: { 'content-type': 'image/svg+xml', 'cache-control': 'max-age=86400' } })
-    // (Studio's files are public, and the login page uses its fonts)
-    if (req.method === 'GET' && /^\/assets\/[\w.-]+\.woff2$/.test(path)) return studio(req, url)
+    // (Studio's files are public, and the login page uses its stylesheet and fonts)
+    if (req.method === 'GET' && /^\/assets\/[\w.-]+\.(woff2|css)$/.test(path)) return studio(req, url)
 
     const post = req.method === 'POST' && !path.startsWith('/api/')
     const form = new Map<string, string>()
@@ -306,26 +307,26 @@ export function startManager(opts: ManagerOptions): RunningManager {
       if (!safeEqualBytes(Buffer.from(token), Buffer.from(setupToken))) {
         return new Response('Open the link that Bunbase printed when it started: it lets you set the first password. To see it again, run bunbase once more.', { status: 403 })
       }
-      if (!post) return html(enterPage(true, fonts, '/', token))
+      if (!post) return html(enterPage(true, css, '/', token))
       try {
         if (form.get('password') !== form.get('again')) throw new ManagerError('The two passwords are not the same.')
         await setPassword(form.get('password') ?? '')
       } catch (e) {
         if (!(e instanceof ManagerError)) throw e
-        return html(enterPage(true, fonts, '/', token, e.message), 400)
+        return html(enterPage(true, css, '/', token, e.message), 400)
       }
       return redirect('/', session(req))
     }
 
     if (path === '/login') {
       const next = ownPath(form.get('next') ?? url.searchParams.get('next'))
-      if (!post) return isSignedIn(req) ? redirect(next) : html(enterPage(false, fonts, next))
+      if (!post) return isSignedIn(req) ? redirect(next) : html(enterPage(false, css, next))
       try {
         if (await isPassword(form.get('password') ?? '', from)) return redirect(next, session(req))
-        return html(enterPage(false, fonts, next, '', 'That password is not right.'), 401)
+        return html(enterPage(false, css, next, '', 'That password is not right.'), 401)
       } catch (e) {
         if (!(e instanceof ManagerError)) throw e
-        return html(enterPage(false, fonts, next, '', e.message), 429)
+        return html(enterPage(false, css, next, '', e.message), 429)
       }
     }
     if (!isSignedIn(req)) {
@@ -348,7 +349,7 @@ export function startManager(opts: ManagerOptions): RunningManager {
         return redirect(to, extra)
       } catch (e) {
         if (!(e instanceof ManagerError)) throw e
-        if (path === '/new') return html(newPage(fonts, form.get('name'), e.message), 400)
+        if (path === '/new') return html(newPage(css, form.get('name'), e.message), 400)
         notices.set(cookie(req) ?? '', { ok: false, text: e.message })
         const ref = /^\/projects\/([^/]+)\//.exec(path)?.[1]
         return redirect(path.startsWith('/server/') ? '/server' : ref && projects.get(ref) ? `/projects/${ref}` : '/')

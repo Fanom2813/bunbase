@@ -10,7 +10,7 @@ Bunbase is compatible with and where parts of it come from.
 https://github.com/supabase/supabase, Copyright 2024 Supabase, Apache License 2.0 (text at the end).
 
 The built package and the single binary contain Studio's static files, from the container image Supabase publishes. Bunbase changed them: Supabase's
-name and logo as the product's brand are replaced by Bunbase's, and unused files are left out. Each changed script and page says so in the file.
+name and logo as the product's brand, and its green, are replaced by Bunbase's, and unused files are left out. Each changed script, stylesheet and page says so in the file.
 The checks in `src/studio/lints-sql.ts` were copied from the same project and changed as that file says.
 
 ## Supabase Storage and Realtime
