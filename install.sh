@@ -14,17 +14,20 @@ if [ -n "${BUNBASE_VERSION:-}" ]; then base="https://github.com/$REPO/releases/d
 
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT INT TERM
 
+# Fetches a file of the release into $tmp and checks it against the release's checksums.txt. Stops when anything is missing or differs.
+fetch() {
+  curl -fsSL "$base/$1" -o "$tmp/$1" || die "download failed ($base/$1)"
+  [ -s "$tmp/checksums.txt" ] || curl -fsSL "$base/checksums.txt" -o "$tmp/checksums.txt" || die "the checksums of this release could not be downloaded"
+  want=$(grep "  $1\$" "$tmp/checksums.txt" | cut -d' ' -f1 || true)
+  [ -n "$want" ] || die "the release has no checksum for $1"
+  have=$( (sha256sum "$tmp/$1" 2>/dev/null || shasum -a 256 "$tmp/$1") | cut -d' ' -f1)
+  [ "$want" = "$have" ] || die "$1 does not match its checksum: it was not installed"
+}
+
 if [ "$os" = Linux ] && { [ "$arch" = x86_64 ] || [ "$arch" = amd64 ]; }; then
   say "downloading bunbase for Linux x64"
-  curl -fsSL "$base/bunbase-linux-x64.tar.gz" -o "$tmp/b.tar.gz" || die "download failed ($base/bunbase-linux-x64.tar.gz)"
-  if curl -fsSL "$base/checksums.txt" -o "$tmp/sums" 2>/dev/null; then
-    want=$(grep ' bunbase-linux-x64.tar.gz$' "$tmp/sums" | cut -d' ' -f1 || true)
-    if [ -n "$want" ]; then
-      have=$( (sha256sum "$tmp/b.tar.gz" 2>/dev/null || shasum -a 256 "$tmp/b.tar.gz") | cut -d' ' -f1)
-      [ "$want" = "$have" ] || die "the download does not match its checksum"
-    fi
-  fi
-  tar -xzf "$tmp/b.tar.gz" -C "$tmp" bunbase-linux-x64
+  fetch bunbase-linux-x64.tar.gz
+  tar -xzf "$tmp/bunbase-linux-x64.tar.gz" -C "$tmp" bunbase-linux-x64
   dir=${BUNBASE_BIN_DIR:-}
   if [ -z "$dir" ]; then
     if [ -w /usr/local/bin ]; then dir=/usr/local/bin
@@ -35,7 +38,10 @@ if [ "$os" = Linux ] && { [ "$arch" = x86_64 ] || [ "$arch" = amd64 ]; }; then
   else mkdir -p "$dir" && install -m 755 "$tmp/bunbase-linux-x64" "$dir/bunbase"; fi
 elif command -v bun >/dev/null 2>&1; then
   say "downloading the package for Bun ($os $arch)"
-  bun install -g "$base/bunbase.tgz" || die "bun install failed"
+  fetch bunbase.tgz
+  # kept: bun records where a package came from
+  keep="$HOME/.bunbase/install"; mkdir -p "$keep"; cp "$tmp/bunbase.tgz" "$keep/bunbase.tgz"
+  bun install -g "$keep/bunbase.tgz" || die "bun install failed"
   dir=$(dirname "$(command -v bunbase 2>/dev/null || echo "$HOME/.bun/bin/bunbase")")
 else
   die "there is no ready program for $os $arch. Install Bun (https://bun.sh) and run this again, or build it: https://github.com/$REPO"
