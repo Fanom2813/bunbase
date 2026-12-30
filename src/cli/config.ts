@@ -116,6 +116,11 @@ export async function configPull(opts: CliOptions): Promise<void> {
   const wanted: string[] = []
   for (const { path, value } of settingsIn(Bun.TOML.parse(copy.text) as Table)) {
     if (!isShared(path)) continue
+    // a secret that stays must not be sent to an address that comes from elsewhere
+    if (/(host|port|uri|url)$/.test(path.at(-1)!) && !isSame(path, valueAt(table, path), value) && settingsIn((valueAt(table, path.slice(0, -1)) as Table) ?? {}).some((s) => shown([...path.slice(0, -1), ...s.path], s.value) === '(secret)' || ENV_REF.test(String(s.value)))) {
+      notes.push(`${nameOf(path)} is ${shown(path, value)} there. The secret beside it would be sent to that address, so change it by hand if it is right`)
+      continue
+    }
     const mine = valueAt(table, path)
     const isRef = [value].flat().some((v) => ENV_REF.test(String(v)))
     if (mine !== undefined && !isTable(mine)) {

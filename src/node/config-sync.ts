@@ -80,10 +80,9 @@ export function resolved(value: Value, env: Record<string, string | undefined>):
 export const shown = (path: string[], value: Value | Table | undefined): string | undefined =>
   value === undefined || isTable(value) ? undefined : [value].flat().some((v) => v !== '' && typeof v !== 'boolean' && isSecret(path, String(v))) ? '(secret)' : JSON.stringify(value)
 
-/** What Studio may have changed in the database, over what the file says. */
+/** What Studio may have changed in the database, over what the file says. (`auth.email.enable_signup` is not in it: `auth.enable_signup` wins over that.) */
 const OVERRIDES: Record<string, keyof AuthSettings> = {
   'auth.enable_signup': 'disableSignup',
-  'auth.email.enable_signup': 'disableSignup',
   'auth.enable_anonymous_sign_ins': 'anonymousUsers',
   'auth.enable_manual_linking': 'manualLinking',
   'auth.minimum_password_length': 'minPasswordLength',
@@ -106,8 +105,6 @@ const TWILIO: Record<string, string> = { account_sid: 'accountSid', auth_token: 
 
 type Stored = Record<string, any>
 const readStored = async (db: Database) => (await db.query<{ value: Stored }>(`select value from auth.config where key = 'settings'`)).rows[0]?.value
-const writeStored = (db: Database, value: Stored) =>
-  db.query(`insert into auth.config (key, value, updated_at) values ('settings', $1::jsonb, now()) on conflict (key) do update set value = excluded.value, updated_at = now()`, [JSON.stringify(value)])
 
 /** `stored` without what the file now decides. */
 function withoutOverrides(stored: Stored, settings: Setting[]): Stored {
@@ -135,10 +132,17 @@ function replaceFile(file: string, text: string | null, mode?: number): void {
   renameSync(partial, file)
 }
 
+interface BucketRow {
+  id: string
+  public: boolean | null
+  file_size_limit: string | number | null
+  allowed_mime_types: string[] | null
+}
 interface Before {
   config: string | null
   secrets: string | null
   auth: Stored | null
+  buckets: BucketRow[]
   tried?: boolean
 }
 
@@ -146,22 +150,28 @@ interface Before {
  * Called when a project starts. The first start with pushed settings may fail; the next one then takes the old settings back.
  * Returns what else has to be put back into the database, once that is open.
  */
-export function beginWithPushedConfig(dir: string): { restored: boolean; auth: Stored | null } {
+export function beginWithPushedConfig(dir: string): Before | undefined {
   const text = readOr(beforePath(dir))
-  if (!text) return { restored: false, auth: null }
+  if (!text) return undefined
   const before = JSON.parse(text) as Before
   if (!before.tried) {
     replaceFile(beforePath(dir), JSON.stringify({ ...before, tried: true }), 0o600)
-    return { restored: false, auth: null }
+    return undefined
   }
   replaceFile(configPath(dir), before.config)
   replaceFile(configSecretsFile(dir), before.secrets, 0o600)
   console.error('  \u26a0 The project did not start with the settings that were pushed, so it goes on with those from before.')
-  return { restored: true, auth: before.auth }
+  return before
 }
 export const hasPushedConfig = (dir: string) => existsSync(beforePath(dir))
 export const keepPushedConfig = (dir: string) => rmSync(beforePath(dir), { force: true })
-export const restoreStored = writeStored
+
+/** Put back what the push changed in the database. */
+export const restoreDatabase = (db: Database, { auth, buckets }: Pick<Before, 'auth' | 'buckets'>) =>
+  db.engine.transaction(async (tx) => {
+    if (auth) await tx.query(`update auth.config set value = $1::jsonb where key = 'settings'`, [JSON.stringify(auth)])
+    for (const b of buckets) await tx.query('update storage.buckets set public = $2, file_size_limit = $3, allowed_mime_types = $4 where id = $1', [b.id, b.public, b.file_size_limit, b.allowed_mime_types])
+  })
 
 /** The texts of the project's mails that are files, by the table that names them. */
 export function templatesOf(dir: string, root: Table): Record<string, string> {
@@ -229,18 +239,25 @@ export async function takeConfig(dir: string, ref: string, now: Table, db: Datab
   }
 
   const stored = await readStored(db)
-  replaceFile(beforePath(dir), JSON.stringify({ config: old, secrets: readOr(configSecretsFile(dir)), auth: stored ?? null } satisfies Before), 0o600)
+  const touched = settings.filter(({ path }) => path[0] === 'storage' && path[1] === 'buckets' && path.length === 4)
+  const buckets = (await db.query<BucketRow>('select id, public, file_size_limit, allowed_mime_types from storage.buckets where id = any($1::text[])', [touched.map((s) => s.path[2])])).rows
+  // as the file is read: what is not true is false, and what is not a size is none
+  const after = buckets.map((b) => ({ ...b }))
+  for (const { path, value } of touched) {
+    const b = after.find((x) => x.id === path[2])
+    if (!b) continue // the start makes it
+    if (path[3] === 'public') b.public = value === true
+    if (path[3] === 'file_size_limit') {
+      const bytes = plain(path, value)
+      if (!/^\d+$/.test(bytes)) throw new ConfigError(`${nameOf(path)} is not a size: ${JSON.stringify(value)}`)
+      b.file_size_limit = bytes
+    }
+    if (path[3] === 'allowed_mime_types') b.allowed_mime_types = [value].flat().map(String)
+  }
+  replaceFile(beforePath(dir), JSON.stringify({ config: old, secrets: readOr(configSecretsFile(dir)), auth: stored ?? null, buckets } satisfies Before), 0o600)
   for (const [table, content] of templates) replaceFile(join(dir, templatePath(table)!), content)
   if (Object.keys(secrets).length) replaceFile(configSecretsFile(dir), `${JSON.stringify(secrets, null, 2)}\n`, 0o600)
   replaceFile(configPath(dir), text)
-  if (stored) await writeStored(db, withoutOverrides(stored, settings))
-  // the start makes the buckets that are missing, and leaves the others as they are
-  for (const { path, value } of settings) {
-    const [top, group, id, key] = path
-    if (top !== 'storage' || group !== 'buckets') continue
-    if (key === 'public') await db.query('update storage.buckets set public = $2 where id = $1', [id, value === true])
-    if (key === 'file_size_limit') await db.query('update storage.buckets set file_size_limit = $2 where id = $1', [id, plain(path, value)])
-    if (key === 'allowed_mime_types') await db.query('update storage.buckets set allowed_mime_types = $2 where id = $1', [id, [value].flat().map(String)])
-  }
+  await restoreDatabase(db, { auth: stored ? withoutOverrides(stored, settings) : null, buckets: after })
   return { changes, kept }
 }

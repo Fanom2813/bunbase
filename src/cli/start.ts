@@ -8,7 +8,7 @@ import { checkDeployToken, deployReceiver } from '../node/deploy-functions.js'
 import { remoteAccess } from '../node/remote.js'
 import { FsStorageDriver } from '../node/fs-driver.js'
 import { describeConfig, settingsNow } from '../node/config-file.js'
-import { beginWithPushedConfig, hasPushedConfig, keepPushedConfig, restoreStored, takeConfig, templatesOf } from '../node/config-sync.js'
+import { beginWithPushedConfig, hasPushedConfig, keepPushedConfig, restoreDatabase, takeConfig, templatesOf } from '../node/config-sync.js'
 import { loadProjectConfig } from '../node/load-config.js'
 import { loadFunctionEnv, loadFunctions } from '../node/load-functions.js'
 import { importProject, RESTORE_FILE } from '../node/native/dump.js'
@@ -159,7 +159,7 @@ function prepareProduction(opts: CliOptions): void {
 export async function runProject(opts: CliOptions): Promise<void> {
   if (opts.prod && opts.command === 'start') prepareProduction(opts)
   const before = opts.command === 'start' ? beginWithPushedConfig(opts.dir) : undefined
-  if (before?.restored) for (let i = 0; i < 100 && existsSync(join(opts.dir, '.bunbase', 'pgdata', 'postmaster.pid')); i++) await Bun.sleep(100) // the last start's
+  if (before) for (let i = 0; i < 100 && existsSync(join(opts.dir, '.bunbase', 'pgdata', 'postmaster.pid')); i++) await Bun.sleep(100) // the last start's
   const cfg = loadProjectConfig(opts.dir)
   // the variable wins over --db-pool (already put there), which wins over config.toml
   if (cfg.dbPoolSize) process.env.BUNBASE_DB_POOL_SIZE ||= String(cfg.dbPoolSize)
@@ -491,8 +491,8 @@ ${
   }
   // it serves, so the settings that were pushed last are fine
   keepPushedConfig(opts.dir)
-  if (before?.restored && before.auth) {
-    await restoreStored(backend.db, before.auth)
+  if (before) {
+    await restoreDatabase(backend.db, before)
     return reload()
   }
   // A hard exit (uncaught crash) would otherwise leave the marker behind; readers

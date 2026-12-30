@@ -4,14 +4,19 @@
  */
 export const REFRESH_MODULE = String.raw`/* Part of Bunbase, not of Supabase Studio. */
 const known = {};
-let client;
+let client, typedAt;
 async function check() {
   const ref = /\/project\/([^/?]+)/.exec(location.pathname)?.[1];
   if (!ref || document.hidden) return;
   const res = await fetch("/api/platform/projects/" + ref + "/started").catch(() => null);
   const started = res?.ok && (await res.json().catch(() => null))?.started;
   if (!started) return;
-  if (known[ref] && known[ref] !== started) client.invalidateQueries();
+  if (known[ref] && known[ref] !== started) {
+    // A form takes its values once, when they have loaded. So on pages of settings they load anew, but not under somebody who is typing.
+    const isForm = /\/(settings|integrations|auth|storage)(\/|$)/.test(location.pathname) && typedAt !== location.pathname;
+    if (isForm) client.resetQueries();
+    else client.invalidateQueries();
+  }
   known[ref] = started;
 }
 export function watch(queries) {
@@ -19,6 +24,7 @@ export function watch(queries) {
     setInterval(check, 5000);
     addEventListener("focus", check);
     document.addEventListener("visibilitychange", check);
+    addEventListener("input", () => { typedAt = location.pathname; }, true);
     check();
   }
   client = queries;
