@@ -31,6 +31,8 @@ export interface RemoteOptions {
   project: { ref: string; name: string }
   backend: () => BunbaseBackend | undefined
   mcp: (req: Request, url: URL) => Promise<Response>
+  /** the project's settings as a config.toml */
+  config: (db: BunbaseBackend['db']) => Promise<string>
 }
 
 const isMigration = (m: any): m is MigrationFile => typeof m?.name === 'string' && /^\d+(_[^/\\\0]*)?$/.test(m.name) && typeof m.sql === 'string'
@@ -42,6 +44,8 @@ export function remoteAccess(opts: RemoteOptions): (req: Request, url: URL) => P
     switch (`${req.method} ${url.pathname.slice(REMOTE_PATH.length)}`) {
       case 'GET /project':
         return json(200, { ...opts.project, version: BUNBASE_BUILD } satisfies RemoteProject)
+      case 'GET /config':
+        return new Response(await opts.config(db), { headers: { 'content-type': 'text/plain; charset=utf-8' } })
       case 'GET /migrations':
         return json(200, (await db.query<RemoteMigration>('select version, name, statements from supabase_migrations.schema_migrations order by version')).rows)
       case 'POST /migrations': {

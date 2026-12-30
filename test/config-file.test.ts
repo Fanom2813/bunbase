@@ -1,0 +1,104 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterAll, expect, it } from 'bun:test'
+import { loadAuthSettings, saveAuthSettings, withProjectDefaults } from '../src/auth/settings.js'
+import { createBackend } from '../src/index.js'
+import { describeConfig, neededBy } from '../src/node/config-file.js'
+import { loadProjectConfig } from '../src/node/load-config.js'
+
+const dir = (toml?: string) => {
+  const d = mkdtempSync(join(tmpdir(), 'config-file-'))
+  made.push(d)
+  mkdirSync(join(d, 'supabase'))
+  if (toml !== undefined) writeFileSync(join(d, 'supabase', 'config.toml'), toml)
+  return d
+}
+const made: string[] = []
+afterAll(() => made.forEach((d) => rmSync(d, { recursive: true, force: true })))
+
+const FILE = `
+project_id = "old"
+[api]
+schemas = ["public", "sales"]
+allow_tx_override = false
+[auth]
+site_url = "https://app.example.com"
+additional_redirect_urls = ["https://a.example.com/**"]
+disable_signup = false
+[auth.email.smtp]
+enabled = true
+host = "smtp.example.com"
+port = 587
+user = "me"
+pass = "hidden-1"
+[auth.external.google]
+enabled = true
+client_id = "google-id"
+secret = "hidden-2"
+[auth.external.github]
+enabled = true
+client_id = "github-id"
+secret = "env(MY_GITHUB)"
+[auth.hook.send_email]
+enabled = true
+uri = "https://me:hidden-3@example.com/hook"
+secrets = "hidden-4"
+[functions."my.fn"]
+verify_jwt = false
+[edge_runtime.secrets]
+ANY_NAME = "hidden-5"
+[storage]
+file_size_limit = "10MiB"
+`
+
+it('writes the settings a project runs with, and no secret', async () => {
+  const from = dir(FILE)
+  const env = { MY_GITHUB: 'hidden-6' }
+  const cfg = loadProjectConfig(from, env)
+  const backend = await createBackend({ log: () => {}, authSettings: cfg.auth.settings })
+  try {
+    const { db } = backend
+    // what Studio does
+    const s = await loadAuthSettings(db, await withProjectDefaults(db, cfg.auth.settings))
+    Object.assign(s, { disableSignup: true, minPasswordLength: 11, autoconfirm: false, disabledProviders: ['google'], maxEmailFrequencySeconds: 90, smsTwilio: { accountSid: 'AC1', authToken: 'hidden-7', messageServiceSid: 'MG1' } })
+    await saveAuthSettings(db, s)
+    await db.query(`insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types) values ('my photos', 'my photos', true, 5242880, '{image/png}')`)
+
+    const toml = await describeConfig({ dir: from, ref: 'shop', cfg, db, authDefaults: cfg.auth.settings })
+    expect(toml).not.toContain('hidden')
+    expect(neededBy(toml).env.sort()).toEqual(['MY_GITHUB', 'SUPABASE_AUTH_EMAIL_SMTP_PASS', 'SUPABASE_AUTH_EXTERNAL_GOOGLE_SECRET', 'SUPABASE_AUTH_HOOK_SEND_EMAIL_SECRETS', 'SUPABASE_AUTH_HOOK_SEND_EMAIL_URI', 'SUPABASE_AUTH_SMS_TWILIO_AUTH_TOKEN', 'SUPABASE_EDGE_RUNTIME_SECRETS_ANY_NAME'])
+    expect(toml).toContain('project_id = "shop"')
+
+    // loaded again, with the secrets put into the environment, it is the same project
+    const again = loadProjectConfig(dir(toml), { ...env, SUPABASE_AUTH_EMAIL_SMTP_PASS: 'hidden-1', SUPABASE_AUTH_SMS_TWILIO_AUTH_TOKEN: 'hidden-7', SUPABASE_AUTH_HOOK_SEND_EMAIL_SECRETS: 'hidden-4', SUPABASE_AUTH_HOOK_SEND_EMAIL_URI: 'https://me:hidden-3@example.com/hook', SUPABASE_EDGE_RUNTIME_SECRETS_ANY_NAME: 'hidden-5' })
+    const { smsTwilio: _a, disabledProviders: _b, ...live } = s
+    expect({ ...s, ...again.auth.settings }).toMatchObject(live)
+    expect(again.auth.smsTwilio).toMatchObject({ accountSid: 'AC1', authToken: 'hidden-7', messageServiceSid: 'MG1' })
+    expect(again.auth.smtp).toEqual(cfg.auth.smtp)
+    expect(again.auth.sendEmailHook).toEqual(cfg.auth.sendEmailHook)
+    expect(Object.keys(again.auth.oauthProviders)).toEqual(['github']) // google was switched off in Studio
+    expect(again.auth).toMatchObject({ siteUrl: 'https://app.example.com', uriAllowList: ['https://a.example.com/**'] })
+    expect(again.api).toMatchObject({ schemas: ['public', 'sales'], maxRows: 1000, allowTxOverride: false })
+    expect(again.functions).toEqual(cfg.functions)
+    expect(again.functionSecrets).toEqual(cfg.functionSecrets)
+    expect(again.storage).toMatchObject({ fileSizeLimit: 10485760, buckets: [{ id: 'my photos', public: true, fileSizeLimit: 5242880, allowedMimeTypes: ['image/png'] }] })
+  } finally {
+    await backend.close()
+  }
+}, 30_000)
+
+it('writes one for a project that has no file', async () => {
+  const from = dir()
+  const cfg = loadProjectConfig(from, {})
+  const backend = await createBackend({ log: () => {} })
+  try {
+    const toml = await describeConfig({ dir: from, ref: 'shop', cfg, db: backend.db, authDefaults: cfg.auth.settings })
+    const again = loadProjectConfig(dir(toml), {})
+    expect(again.api).toEqual({ schemas: ['public'], maxRows: 1000, autoExposeNewTables: true })
+    expect(again.auth.settings).toMatchObject({ disableSignup: false, anonymousUsers: false, minPasswordLength: 6 })
+    expect(neededBy(toml)).toEqual({ env: [], files: [] })
+  } finally {
+    await backend.close()
+  }
+}, 30_000)

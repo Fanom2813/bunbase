@@ -11,6 +11,7 @@ import { Database } from '../db/database.js'
 import { HIDE_NEW_TABLES_SQL } from '../index.js'
 import { managerHome, type Settings } from '../manager/projects.js'
 import { ConfigError } from '../node/config-toml.js'
+import { neededBy } from '../node/config-file.js'
 import { ddlFor, shadowNativeDataDir } from '../node/db-diff.js'
 import { loadProjectConfig } from '../node/load-config.js'
 import { hasEnginePackages, installEnginePackages } from '../node/engine-packages.js'
@@ -141,7 +142,7 @@ export async function link(opts: CliOptions): Promise<void> {
   rmSync(linkFile(opts.dir), { force: true }) // so that the mode below holds
   writeFileSync(linkFile(opts.dir), `${JSON.stringify({ url, ref: project.ref, name: project.name, token } satisfies Link, null, 2)}\n`, { mode: 0o600 })
   say(`Linked to ${project.name} at ${url}`)
-  if (!existsSync(configFile(opts.dir))) await init(opts)
+  await writeConfig(opts, { url, token })
   const [mine, theirs] = await both(opts.dir, { url, token })
   if (theirs.some((m) => !mine.some((l) => versionOf(l.name) === m.version))) say('It has migrations this folder does not have. Get them with: bunbase db pull')
 }
@@ -153,13 +154,35 @@ export async function unlink(opts: CliOptions): Promise<void> {
 }
 
 const configFile = (dir: string) => join(dir, 'supabase', 'config.toml')
+const emptyConfig = (dir: string) => `# Settings of this project, as the Supabase CLI has them.\nproject_id = ${JSON.stringify(basename(dir))}\n`
+
+/** The project's own settings, into a folder that has none yet. One that somebody wrote is theirs. */
+async function writeConfig(opts: CliOptions, link: Pick<Link, 'url' | 'token'>): Promise<void> {
+  const path = configFile(opts.dir)
+  if (existsSync(path) && readFileSync(path, 'utf8') !== emptyConfig(opts.dir)) return say(`${path} is there already, and stays as it is. To get the project's settings, move it away and link again.`)
+  let text: string
+  let needs: ReturnType<typeof neededBy>
+  try {
+    text = await (await ask(link, '/config')).text()
+    needs = neededBy(text)
+  } catch (e) {
+    await init(opts)
+    return say(`It has no settings yet, as the project did not send them: ${(e as Error).message}\n  Once it runs the newest Bunbase, link again.`)
+  }
+  mkdirSync(migrationsDir(opts.dir), { recursive: true })
+  writeFileSync(path, text)
+  say(`Wrote ${path}, with the project's settings`)
+  if (needs.env.length) say(`Secrets are not in it. To run it here, set: ${needs.env.join(', ')}`)
+  const missing = needs.files.filter((f) => !existsSync(join(opts.dir, f)))
+  if (missing.length) say(`It names files that are not here: ${missing.map((f) => JSON.stringify(f)).join(', ')}`)
+}
 
 /** `bunbase init`: the folder of a new project, which `link` makes too. */
 export async function init(opts: CliOptions): Promise<void> {
   mkdirSync(migrationsDir(opts.dir), { recursive: true })
   const config = configFile(opts.dir)
   if (existsSync(config)) return say(`${config} is there already`)
-  writeFileSync(config, `# Settings of this project, as the Supabase CLI has them.\nproject_id = ${JSON.stringify(basename(opts.dir))}\n`)
+  writeFileSync(config, emptyConfig(opts.dir))
   makeOwnFolder(opts.dir)
   say(`Wrote ${config}`)
 }

@@ -36,6 +36,7 @@ describe.skipIf(!nativeSupported(process))('a linked project', () => {
     port = (await findAvailablePort(47310, '127.0.0.1', 200))!
     mkdirSync(join(server, 'supabase', 'migrations'), { recursive: true })
     writeFileSync(join(server, 'supabase', 'migrations', '20260101000000_first.sql'), 'create table first (id int primary key);\n')
+    writeFileSync(join(server, 'supabase', 'config.toml'), '[api]\nmax_rows = 77\n')
     child = Bun.spawn([process.execPath, CLI, 'start', '--dir', server, '--port', String(port)], { env, stdout: 'ignore', stderr: 'inherit' })
     for (let i = 0; i < 300 && !(await fetch(`${url()}/auth/v1/health`).then((r) => r.ok, () => false)); i++) await Bun.sleep(100)
   }, 60_000)
@@ -69,7 +70,12 @@ describe.skipIf(!nativeSupported(process))('a linked project', () => {
     expect(statSync(join(app, '.bunbase', 'link.json')).mode & 0o777).toBe(0o600)
     expect(readFileSync(join(app, '.bunbase', '.gitignore'), 'utf8')).toBe('*\n')
     // makes the config that a folder does not have, and leaves one that is there
-    expect(readFileSync(config, 'utf8')).toContain('project_id')
+    expect(readFileSync(config, 'utf8')).toContain('max_rows = 77')
+    // the empty one that `init` makes gives way to it
+    rmSync(config)
+    await bunbase(['init'])
+    await bunbase(['link', url()], { BUNBASE_ACCESS_TOKEN: token })
+    expect(readFileSync(config, 'utf8')).toContain('max_rows = 77')
     writeFileSync(config, 'project_id = "mine"\n')
     expect((await bunbase(['link', url()], { BUNBASE_ACCESS_TOKEN: token })).code).toBe(0)
     expect(readFileSync(config, 'utf8')).toBe('project_id = "mine"\n')

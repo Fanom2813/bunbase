@@ -4,7 +4,7 @@ Link the folder of your app to a project, as with the Supabase CLI. The commands
 `supabase`. Studio shows them with your project's own address and token under **Connect > CLI**.
 
 ```
-bunbase link https://api.example.com      # asks for the access token that Connect shows; makes supabase/, if there is none
+bunbase link https://api.example.com      # asks for the access token that Connect shows; writes supabase/config.toml, if there is none
 
 bunbase db pull                           # the project's schema, as migrations
 bunbase migration new add_todos           # an empty migration to write a change in
@@ -14,6 +14,10 @@ bunbase functions deploy
 ```
 
 - `bunbase link` needs no token for a project on the same computer; there `bunbase link --project-ref <ref>` works too.
+- `link` writes `supabase/config.toml` with the settings the project runs with: its own file, what was changed in Studio, and its
+  storage buckets. It is a copy: changing it does not change the project. A file that is there already stays as it is; to get a new
+  copy, move it away and link again. Secrets are left out as `env(NAME)`, and `link` lists the names to set if you want to run the
+  project on your computer.
 - `db push` lists the migrations and asks first. `--dry-run` only lists them, `--yes` does not ask. One that fails changes nothing.
 - `db pull` writes the migrations the project ran, and one more for what was changed in Studio without any. `--local` looks at
   this folder's own database instead. `db diff --linked` prints those changes without saving them.

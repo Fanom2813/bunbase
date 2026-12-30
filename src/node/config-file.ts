@@ -1,0 +1,150 @@
+/**
+ * A running project's settings as a supabase/config.toml, for a folder that is linked to it: what its own file says, and over
+ * that what Studio changed and what is only in the database. It ends up in git, so a secret is written as env(NAME).
+ */
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { loadAuthSettings, withProjectDefaults, type AuthSettings } from '../auth/settings.js'
+import type { Database } from '../db/database.js'
+import type { ProjectConfig } from './load-config.js'
+
+type Value = string | number | boolean | string[]
+interface Table {
+  [key: string]: Value | Table
+}
+
+const ENV_REF = /^\s*env\(\s*"?([A-Za-z0-9_]+)"?\s*\)\s*$/
+const isTable = (v: unknown): v is Table => typeof v === 'object' && v !== null && !Array.isArray(v)
+
+/** What a value must not show: by its name, and an address that carries a password. */
+const isSecret = (path: string[], value: string): boolean =>
+  /(^|_)(secrets?|pass|password|tokens?|keys?|credentials?)$/i.test(path.at(-1)!) || path.at(-2) === 'secrets' || /:\/\/[^/@\s]*@/.test(value)
+
+function withoutSecrets(table: Table, path: string[] = []): Table {
+  const out: Table = {}
+  for (const [key, value] of Object.entries(table)) {
+    const at = [...path, key]
+    if (isTable(value)) out[key] = withoutSecrets(value, at)
+    else if ([value].flat().some((v) => typeof v === 'string' && v !== '' && !ENV_REF.test(v) && isSecret(at, v))) out[key] = `env(SUPABASE_${at.join('_').toUpperCase().replace(/[^A-Z0-9]+/g, '_')})`
+    else out[key] = value
+  }
+  return out
+}
+
+const tomlKey = (k: string) => (/^[\w-]+$/.test(k) ? k : JSON.stringify(k))
+
+function toToml(table: Table, path: string[] = []): string {
+  const entries = Object.entries(table).filter(([, v]) => v !== undefined)
+  const own = entries.filter(([, v]) => !isTable(v)).map(([k, v]) => `${tomlKey(k)} = ${Array.isArray(v) ? `[${v.map((x) => JSON.stringify(x)).join(', ')}]` : JSON.stringify(v)}\n`)
+  const inner = entries.filter(([, v]) => isTable(v)).map(([k, v]) => toToml(v as Table, [...path, k]))
+  const head = path.length && (own.length || !inner.length) ? `\n[${path.map(tomlKey).join('.')}]\n` : ''
+  return head + own.join('') + inner.join('')
+}
+
+/** Put `values` into the table at `path`, over what is there. */
+function put(root: Table, path: string, values: Record<string, Value | undefined>): void {
+  let t = root
+  for (const key of path.split('.').filter(Boolean)) t = (isTable(t[key]) ? t[key] : (t[key] = {})) as Table
+  for (const [k, v] of Object.entries(values)) if (v !== undefined) t[k] = v
+}
+
+const size = (bytes: number): string => (bytes > 0 && bytes % 1048576 === 0 ? `${bytes / 1048576}MiB` : String(bytes))
+
+export async function describeConfig(opts: { dir: string; ref: string; cfg: ProjectConfig; db: Database; authDefaults: Partial<AuthSettings> }): Promise<string> {
+  const { cfg, db } = opts
+  let file: Table = {}
+  try {
+    file = Bun.TOML.parse(readFileSync(join(opts.dir, 'supabase', 'config.toml'), 'utf8')) as Table
+  } catch {
+    // it has none: all it is set to is below
+  }
+  const { project_id: _, api, db: database, auth, storage, ...rest } = file
+  const root: Table = { project_id: opts.ref }
+  // in the order of the Supabase CLI's own file
+  for (const [k, v] of Object.entries({ api, db: database, auth, storage, ...rest })) if (v !== undefined) root[k] = v
+  const table = (key: string) => (isTable(root[key]) ? root[key] : {})
+
+  const marked = (await db.query<{ marked: boolean }>(`select to_regclass('bunbase.supabase_defaults') is not null as marked`)).rows[0].marked
+  put(root, 'api', { schemas: cfg.api.schemas ?? ['public'], max_rows: cfg.api.maxRows ?? (marked ? 1000 : undefined), auto_expose_new_tables: cfg.api.autoExposeNewTables ?? true })
+
+  const s = await loadAuthSettings(db, await withProjectDefaults(db, opts.authDefaults))
+  // these have an older spelling, which would win over the one below
+  for (const old of ['disable_signup', 'enable_confirmations']) delete table('auth')[old]
+  put(root, 'auth', {
+    jwt_expiry: cfg.auth.jwtExpiry ?? 3600,
+    enable_refresh_token_rotation: cfg.auth.refreshTokenRotation ?? true,
+    refresh_token_reuse_interval: cfg.auth.refreshTokenReuseSeconds ?? 10,
+    enable_signup: !s.disableSignup,
+    enable_anonymous_sign_ins: s.anonymousUsers,
+    enable_manual_linking: s.manualLinking,
+    minimum_password_length: s.minPasswordLength,
+  })
+  put(root, 'auth.email', {
+    enable_confirmations: !s.autoconfirm,
+    secure_email_change_enabled: s.secureEmailChange,
+    secure_password_change: s.securePasswordChange,
+    max_frequency: `${s.maxEmailFrequencySeconds}s`,
+    otp_length: s.otpLength,
+    otp_expiry: s.otpExpirySeconds,
+  })
+  put(root, 'auth.sms', {
+    enable_signup: s.phoneEnabled,
+    enable_confirmations: !s.smsAutoconfirm,
+    max_frequency: `${s.maxSmsFrequencySeconds}s`,
+    otp_length: s.smsOtpLength,
+    otp_expiry: s.smsOtpExpirySeconds,
+  })
+  if (Object.keys(s.smsTestOtp).length) put(root, 'auth.sms.test_otp', s.smsTestOtp)
+  const twilio = s.smsTwilio
+  if (twilio.accountSid || twilio.authToken) {
+    put(root, 'auth.sms.twilio', { account_sid: twilio.accountSid, message_service_sid: twilio.messageServiceSid, auth_token: keepRef(root, 'auth.sms.twilio', 'auth_token') ?? twilio.authToken })
+  }
+  put(root, 'auth.mfa', { max_enrolled_factors: s.maxEnrolledFactors })
+  put(root, 'auth.mfa.totp', { enroll_enabled: s.totpEnrollEnabled, verify_enabled: s.totpVerifyEnabled })
+  for (const [name, p] of Object.entries(cfg.auth.oauthProviders)) {
+    const at = `auth.external.${name}`
+    put(root, at, { enabled: !s.disabledProviders.includes(name), client_id: keepRef(root, at, 'client_id') ?? p.clientId, secret: keepRef(root, at, 'secret') ?? p.clientSecret })
+  }
+
+  if (cfg.storage.fileSizeLimit !== undefined) put(root, 'storage', { file_size_limit: size(cfg.storage.fileSizeLimit) })
+  const buckets = await db.query<{ id: string; public: boolean; file_size_limit: string | number | null; allowed_mime_types: string[] | null }>(
+    `select id, public, file_size_limit, allowed_mime_types from storage.buckets order by id`
+  )
+  for (const b of buckets.rows) {
+    put(root, 'storage.buckets', {})
+    const all = (root.storage as Table).buckets as Table
+    all[b.id] = {
+      ...(isTable(all[b.id]) ? (all[b.id] as Table) : {}),
+      public: b.public ?? false,
+      ...(b.file_size_limit != null ? { file_size_limit: size(Number(b.file_size_limit)) } : {}),
+      ...(b.allowed_mime_types ? { allowed_mime_types: b.allowed_mime_types } : {}),
+    }
+  }
+  return `# Settings of this project, in the Supabase CLI's format. Secrets are not in here: env(NAME) reads one from the environment.\n${toToml(withoutSecrets(root))}`
+}
+
+/** A value that the file reads from the environment stays that way. */
+function keepRef(root: Table, path: string, key: string): string | undefined {
+  const v = path.split('.').reduce<Value | Table | undefined>((t, k) => (isTable(t) ? t[k] : undefined), root)
+  const ref = isTable(v) ? v[key] : undefined
+  return typeof ref === 'string' && ENV_REF.test(ref) ? ref : undefined
+}
+
+/** What a config needs that is not in it: names of environment variables, and files, by the keys that name them. */
+export function neededBy(toml: string): { env: string[]; files: string[] } {
+  const env = new Set<string>()
+  const files = new Set<string>()
+  const walk = (t: Table): void => {
+    for (const [k, v] of Object.entries(t)) {
+      if (isTable(v)) walk(v)
+      else for (const x of [v].flat()) {
+        if (typeof x !== 'string') continue
+        const ref = ENV_REF.exec(x)
+        if (ref) env.add(ref[1])
+        else if (k === 'content_path' || k === 'signing_keys_path') files.add(x)
+      }
+    }
+  }
+  walk(Bun.TOML.parse(toml) as Table)
+  return { env: [...env], files: [...files] }
+}

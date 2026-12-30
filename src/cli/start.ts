@@ -7,6 +7,7 @@ import { ConfigError } from '../node/config-toml.js'
 import { checkDeployToken, deployReceiver } from '../node/deploy-functions.js'
 import { remoteAccess } from '../node/remote.js'
 import { FsStorageDriver } from '../node/fs-driver.js'
+import { describeConfig } from '../node/config-file.js'
 import { loadProjectConfig } from '../node/load-config.js'
 import { loadFunctionEnv, loadFunctions } from '../node/load-functions.js'
 import { importProject, RESTORE_FILE } from '../node/native/dump.js'
@@ -329,6 +330,7 @@ export async function runProject(opts: CliOptions): Promise<void> {
       token: () => accessToken(opts.dir),
       project: managed ?? { ref: PROJECT.ref, name: PROJECT.name },
       backend: () => served,
+      config: (db) => describeConfig({ dir: opts.dir, ref: (managed ?? PROJECT).ref, cfg, db, authDefaults: { ...cfg.auth.settings, smsTwilio, smsTestOtp } }),
       mcp: (req, url) => (studio?.api ?? (ownApi ??= new StudioApi(served!, studioOptions))).handle(req, new URL(`/api/mcp${url.search}`, url), apiExternalUrl),
     }),
     functionEnv,
