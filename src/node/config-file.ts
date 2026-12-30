@@ -3,9 +3,10 @@
  * that what Studio changed and what is only in the database. It ends up in git, so a secret is written as env(NAME).
  */
 import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { loadAuthSettings, withProjectDefaults, type AuthSettings } from '../auth/settings.js'
 import type { Database } from '../db/database.js'
+import { CONFIG_TEMPLATE } from './config-template.js'
 import type { ProjectConfig } from './load-config.js'
 
 type Value = string | number | boolean | string[]
@@ -16,16 +17,23 @@ interface Table {
 const ENV_REF = /^\s*env\(\s*"?([A-Za-z0-9_]+)"?\s*\)\s*$/
 const isTable = (v: unknown): v is Table => typeof v === 'object' && v !== null && !Array.isArray(v)
 
-/** What a value must not show: by its name, and an address that carries a password. */
+/** Tables whose entries are secrets under names of the user's choosing. */
+const SECRET_TABLES = ['secrets', 'vault', 'test_otp']
+
+/** What must not be shown: by the table or the name it is under, or an address that carries a password or a key. */
 const isSecret = (path: string[], value: string): boolean =>
-  /(^|_)(secrets?|pass|password|tokens?|keys?|credentials?)$/i.test(path.at(-1)!) || path.at(-2) === 'secrets' || /:\/\/[^/@\s]*@/.test(value)
+  path.slice(0, -1).some((t) => SECRET_TABLES.includes(t)) ||
+  /(secret|pass|password|token|key|credential)s?$/i.test(path.at(-1)!) ||
+  /:\/\/[^/@\s]*@|[?&][^=&]*(key|token|secret|pass|sig|auth|code)[^=&]*=/i.test(value)
+
+const envName = (path: string[]) => `SUPABASE_${path.join('_').toUpperCase().replace(/[^A-Z0-9]+/g, '_')}`
 
 function withoutSecrets(table: Table, path: string[] = []): Table {
   const out: Table = {}
   for (const [key, value] of Object.entries(table)) {
     const at = [...path, key]
     if (isTable(value)) out[key] = withoutSecrets(value, at)
-    else if ([value].flat().some((v) => typeof v === 'string' && v !== '' && !ENV_REF.test(v) && isSecret(at, v))) out[key] = `env(SUPABASE_${at.join('_').toUpperCase().replace(/[^A-Z0-9]+/g, '_')})`
+    else if ([value].flat().some((v) => typeof v !== 'boolean' && v !== '' && !ENV_REF.test(String(v)) && isSecret(at, String(v)))) out[key] = `env(${envName(at)})`
     else out[key] = value
   }
   return out
@@ -33,12 +41,43 @@ function withoutSecrets(table: Table, path: string[] = []): Table {
 
 const tomlKey = (k: string) => (/^[\w-]+$/.test(k) ? k : JSON.stringify(k))
 
+const tomlLine = (k: string, v: Value) => `${tomlKey(k)} = ${Array.isArray(v) ? `[${v.map((x) => JSON.stringify(x)).join(', ')}]` : JSON.stringify(v)}`
+
 function toToml(table: Table, path: string[] = []): string {
   const entries = Object.entries(table).filter(([, v]) => v !== undefined)
-  const own = entries.filter(([, v]) => !isTable(v)).map(([k, v]) => `${tomlKey(k)} = ${Array.isArray(v) ? `[${v.map((x) => JSON.stringify(x)).join(', ')}]` : JSON.stringify(v)}\n`)
+  const own = entries.filter(([, v]) => !isTable(v)).map(([k, v]) => `${tomlLine(k, v as Value)}\n`)
   const inner = entries.filter(([, v]) => isTable(v)).map(([k, v]) => toToml(v as Table, [...path, k]))
   const head = path.length && (own.length || !inner.length) ? `\n[${path.map(tomlKey).join('.')}]\n` : ''
   return head + own.join('') + inner.join('')
+}
+
+/** `table` as a config.toml that also explains what else there is to set (config-template.ts). */
+export function explainedConfig(table: Table): string {
+  const left = structuredClone(table)
+  const blocks = CONFIG_TEMPLATE.trimEnd().split('\n\n').map((block) => {
+    let at: Table = left
+    let isSet = /^project_id/m.test(block) // the other block without a section is the introduction
+    const lines = block.split('\n').map((line) => {
+      const section = /^#?\[(.+)\]$/.exec(line)?.[1]
+      if (section) {
+        const found = section.split('.').reduce<Value | Table | undefined>((t, k) => (isTable(t) ? t[k] : undefined), left)
+        at = isTable(found) ? found : {}
+        // tables inside it have a section of their own
+        isSet = !line.startsWith('#') || Object.values(at).some((v) => !isTable(v))
+        return isSet ? `[${section}]` : line
+      }
+      const key = /^#?([\w-]+) = /.exec(line)?.[1]
+      if (!key || at[key] === undefined || isTable(at[key])) return line
+      const value = at[key] as Value
+      delete at[key]
+      return tomlLine(key, value)
+    })
+    // what this section has besides
+    if (isSet) for (const [k, v] of Object.entries(at)) if (!isTable(v)) (lines.push(tomlLine(k, v)), delete at[k])
+    return lines.join('\n')
+  })
+  const prune = (t: Table): Table => Object.fromEntries(Object.entries(t).map(([k, v]) => [k, isTable(v) ? prune(v) : v] as const).filter(([, v]) => !isTable(v) || Object.keys(v).length))
+  return `${blocks.join('\n\n')}\n${toToml(prune(left))}`
 }
 
 /** Put `values` into the table at `path`, over what is there. */
@@ -120,7 +159,7 @@ export async function describeConfig(opts: { dir: string; ref: string; cfg: Proj
       ...(b.allowed_mime_types ? { allowed_mime_types: b.allowed_mime_types } : {}),
     }
   }
-  return `# Settings of this project, in the Supabase CLI's format. Secrets are not in here: env(NAME) reads one from the environment.\n${toToml(withoutSecrets(root))}`
+  return toToml(withoutSecrets(root))
 }
 
 /** A value that the file reads from the environment stays that way. */
@@ -130,21 +169,33 @@ function keepRef(root: Table, path: string, key: string): string | undefined {
   return typeof ref === 'string' && ENV_REF.test(ref) ? ref : undefined
 }
 
-/** What a config needs that is not in it: names of environment variables, and files, by the keys that name them. */
-export function neededBy(toml: string): { env: string[]; files: string[] } {
+/** Settings that name files, from the folder of the project. */
+const FILE_KEYS = ['content_path', 'signing_keys_path', 'entrypoint', 'import_map', 'static_files', 'sql_paths']
+
+/**
+ * A project's config, made safe to use on another computer, as nobody has read it yet. Every environment variable it asks for gets
+ * the name of its own setting: otherwise a project could name any secret of this computer, beside a server of its own to send it
+ * to. And its files are inside the folder. `env` and `files` are what it needs that is not in it.
+ */
+export function copyOfConfig(toml: string): { text: string; env: string[]; files: string[] } {
   const env = new Set<string>()
   const files = new Set<string>()
-  const walk = (t: Table): void => {
+  const walk = (t: Table, path: string[] = []): Table => {
+    const out: Table = {}
     for (const [k, v] of Object.entries(t)) {
-      if (isTable(v)) walk(v)
-      else for (const x of [v].flat()) {
-        if (typeof x !== 'string') continue
-        const ref = ENV_REF.exec(x)
-        if (ref) env.add(ref[1])
-        else if (k === 'content_path' || k === 'signing_keys_path') files.add(x)
-      }
+      const at = [...path, k]
+      if (isTable(v)) out[k] = walk(v, at)
+      else if (FILE_KEYS.includes(k)) {
+        const inside = [v].flat().map(String).filter((f) => !isAbsolute(f) && !/(^|[\\/])\.\.([\\/]|$)|^[a-z]:|^env\(/i.test(f.trim()))
+        for (const f of inside) if (k === 'content_path' || k === 'signing_keys_path') files.add(f)
+        if (Array.isArray(v)) out[k] = inside
+        else if (inside.length) out[k] = inside[0]
+      } else if ([v].flat().some((x) => ENV_REF.test(String(x)))) {
+        env.add(envName(at))
+        out[k] = Array.isArray(v) ? [`env(${envName(at)})`] : `env(${envName(at)})`
+      } else out[k] = v
     }
+    return out
   }
-  walk(Bun.TOML.parse(toml) as Table)
-  return { env: [...env], files: [...files] }
+  return { text: explainedConfig(walk(Bun.TOML.parse(toml) as Table)), env: [...env], files: [...files] }
 }

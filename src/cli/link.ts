@@ -11,7 +11,7 @@ import { Database } from '../db/database.js'
 import { HIDE_NEW_TABLES_SQL } from '../index.js'
 import { managerHome, type Settings } from '../manager/projects.js'
 import { ConfigError } from '../node/config-toml.js'
-import { neededBy } from '../node/config-file.js'
+import { copyOfConfig, explainedConfig } from '../node/config-file.js'
 import { ddlFor, shadowNativeDataDir } from '../node/db-diff.js'
 import { loadProjectConfig } from '../node/load-config.js'
 import { hasEnginePackages, installEnginePackages } from '../node/engine-packages.js'
@@ -154,26 +154,27 @@ export async function unlink(opts: CliOptions): Promise<void> {
 }
 
 const configFile = (dir: string) => join(dir, 'supabase', 'config.toml')
-const emptyConfig = (dir: string) => `# Settings of this project, as the Supabase CLI has them.\nproject_id = ${JSON.stringify(basename(dir))}\n`
+const defaultConfig = (dir: string) => explainedConfig({ project_id: basename(dir) })
+/** Whether nobody wrote in it: it is what `init` makes, now or in 0.1.0. */
+const isUntouched = (dir: string) => [defaultConfig(dir), `# Settings of this project, as the Supabase CLI has them.\nproject_id = ${JSON.stringify(basename(dir))}\n`].includes(readFileSync(configFile(dir), 'utf8'))
 
 /** The project's own settings, into a folder that has none yet. One that somebody wrote is theirs. */
 async function writeConfig(opts: CliOptions, link: Pick<Link, 'url' | 'token'>): Promise<void> {
   const path = configFile(opts.dir)
-  if (existsSync(path) && readFileSync(path, 'utf8') !== emptyConfig(opts.dir)) return say(`${path} is there already, and stays as it is. To get the project's settings, move it away and link again.`)
-  let text: string
-  let needs: ReturnType<typeof neededBy>
+  if (existsSync(path) && !isUntouched(opts.dir)) return say(`${path} is there already, and stays as it is. To get the project's settings, move it away and link again.`)
+  let copy: ReturnType<typeof copyOfConfig>
   try {
-    text = await (await ask(link, '/config')).text()
-    needs = neededBy(text)
+    copy = copyOfConfig(await (await ask(link, '/config')).text())
   } catch (e) {
+    rmSync(path, { force: true })
     await init(opts)
-    return say(`It has no settings yet, as the project did not send them: ${(e as Error).message}\n  Once it runs the newest Bunbase, link again.`)
+    return say(`It holds Bunbase's defaults, NOT this project's settings: ${(e as Error).message}\n  Restart that Bunbase in its newest version, then link again to get them.`)
   }
   mkdirSync(migrationsDir(opts.dir), { recursive: true })
-  writeFileSync(path, text)
+  writeFileSync(path, copy.text)
   say(`Wrote ${path}, with the project's settings`)
-  if (needs.env.length) say(`Secrets are not in it. To run it here, set: ${needs.env.join(', ')}`)
-  const missing = needs.files.filter((f) => !existsSync(join(opts.dir, f)))
+  if (copy.env.length) say(`Secrets are not in it. To run it here, set: ${copy.env.join(', ')}`)
+  const missing = copy.files.filter((f) => !existsSync(join(opts.dir, f)))
   if (missing.length) say(`It names files that are not here: ${missing.map((f) => JSON.stringify(f)).join(', ')}`)
 }
 
@@ -182,7 +183,7 @@ export async function init(opts: CliOptions): Promise<void> {
   mkdirSync(migrationsDir(opts.dir), { recursive: true })
   const config = configFile(opts.dir)
   if (existsSync(config)) return say(`${config} is there already`)
-  writeFileSync(config, emptyConfig(opts.dir))
+  writeFileSync(config, defaultConfig(opts.dir))
   makeOwnFolder(opts.dir)
   say(`Wrote ${config}`)
 }
