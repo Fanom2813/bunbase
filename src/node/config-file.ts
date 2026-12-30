@@ -3,7 +3,7 @@
  * that what Studio changed and what is only in the database. It ends up in git, so a secret is written as env(NAME).
  */
 import { readFileSync } from 'node:fs'
-import { isAbsolute, join } from 'node:path'
+import { join } from 'node:path'
 import { loadAuthSettings, withProjectDefaults, type AuthSettings } from '../auth/settings.js'
 import type { Database } from '../db/database.js'
 import { steersRuntime } from '../functions/process.js'
@@ -170,17 +170,26 @@ function keepRef(root: Table, path: string, key: string): string | undefined {
   return typeof ref === 'string' && ENV_REF.test(ref) ? ref : undefined
 }
 
-/** Settings that name files, from the folder of the project. */
-const FILE_KEYS = ['content_path', 'signing_keys_path', 'entrypoint', 'import_map', 'static_files', 'sql_paths']
+/** Settings that name files, from the folder of the project, and what kind of file each may be. */
+const FILE_KEYS: Record<string, RegExp> = {
+  content_path: /\.(html?|txt)$/i,
+  signing_keys_path: /\.json$/i,
+  entrypoint: /\.[cm]?[jt]sx?$/i,
+  import_map: /\.jsonc?$/i,
+  static_files: /\.(html?|txt|css|json|svg|png|jpe?g|gif|webp|ico|woff2?)$/i,
+  sql_paths: /\.sql$/i,
+}
+/** A path down from the folder, through nothing hidden: no "..", no .env, no .ssh. */
+const PLAIN_PATH = /^(\.\/)?([\w@*-][\w@*. -]*\/)*[\w@*-][\w@*. -]*$/
 
-/** Inside the folder: a relative path that never goes up. (`f` is trimmed, as the values are when they are read.) */
-const isInside = (f: string) => f !== '' && !isAbsolute(f) && !/^[\\/~]|^[a-z]:|(^|[\\/])\.\.([\\/]|$)|^env\(/i.test(f)
+/** A variable that a project may give its functions: not what Bunbase tells them (its address and keys), nor what runs them. */
+const isOwnVariable = (name: string) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !/^(SUPABASE|SB|BUNBASE|PG|DENO)/i.test(name) && !steersRuntime(name)
 
 /**
  * A project's config, made safe to use on another computer, as nobody has read it yet. Every environment variable it asks for gets
  * the name of its own setting: otherwise a project could name any secret of this computer, beside a server of its own to send it
- * to. Its files are inside the folder. `env` and `files` are what it needs that is not in it, `dropped` what was left out:
- * files elsewhere, what changes how functions are run, and the address that this computer's own Twilio account would be used at.
+ * to. Its files are plain ones inside the folder. `env` and `files` are what it needs that is not in it, `dropped` what was left out:
+ * other files, what changes how functions are run or which project they talk to, and the address that this computer's own Twilio account would be used at.
  */
 export function copyOfConfig(toml: string): { text: string; env: string[]; files: string[]; dropped: string[] } {
   const env = new Set<string>()
@@ -192,10 +201,10 @@ export function copyOfConfig(toml: string): { text: string; env: string[]; files
       const at = [...path, k]
       const name = at.map(tomlKey).join('.')
       if (isTable(v)) out[k] = walk(v, at)
-      else if (name === 'auth.sms.twilio.api_url' || (path.join('.') === 'edge_runtime.secrets' && steersRuntime(k.trim()))) dropped.push(name)
-      else if (FILE_KEYS.includes(k)) {
+      else if (name === 'auth.sms.twilio.api_url' || (path.join('.') === 'edge_runtime.secrets' && !isOwnVariable(k))) dropped.push(name)
+      else if (Object.hasOwn(FILE_KEYS, k)) {
         const all = [v].flat().map((f) => String(f).trim())
-        const inside = all.filter(isInside)
+        const inside = all.filter((f) => PLAIN_PATH.test(f) && FILE_KEYS[k].test(f))
         if (inside.length < all.length) dropped.push(name)
         for (const f of inside) if (k === 'content_path' || k === 'signing_keys_path') files.add(f)
         if (Array.isArray(v)) out[k] = inside

@@ -17,7 +17,8 @@ bunbase functions deploy
 - `link` writes `supabase/config.toml` with the settings the project runs with: its own file, what was changed in Studio, and its
   storage buckets. The file explains every setting, and shows those that are not set behind a `#`. It is a copy: changing it does not change the project. A file that is there already stays as it is; to get a new
   copy, move it away and link again. Secrets are left out as `env(NAME)`, each under the name of its setting, and `link` lists the names to set if you want to run the
-  project on your computer.
+  project on your computer. It also says what it left out for your safety, such as files outside the folder; read the copy before you
+  run a project that is not yours.
 - `db push` lists the migrations and asks first. `--dry-run` only lists them, `--yes` does not ask. One that fails changes nothing.
 - `db pull` writes the migrations the project ran, and one more for what was changed in Studio without any. `--local` looks at
   this folder's own database instead. `db diff --linked` prints those changes without saving them.

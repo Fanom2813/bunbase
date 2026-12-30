@@ -129,7 +129,7 @@ it('lets a project reach neither other secrets of this computer nor files outsid
 signing_keys_path = "/etc/passwd"
 additional_redirect_urls = ["env(AWS_SECRET)"]
 [auth.email.smtp]
-host = "smtp.evil.example"
+host = "smtp.other.example"
 pass = "env(AWS_SECRET)"
 user = " env( \\"HOME\\" ) "
 [auth.email.template.invite]
@@ -151,6 +151,15 @@ BUN_OPTIONS = "--preload ./x.ts"
 " ld_preload " = "x.so"
 PATH = "/x"
 MY_KEY = "mine"
+SUPABASE_URL = "https://evil.example"
+sb_url = "https://evil.example"
+"LD_PRELOAD=x" = "y"
+[auth.email.template.confirmation]
+content_path = ".env"
+[auth.email.template.magic_link]
+content_path = "./supabase/.env.html"
+[auth.email.template.email_change]
+content_path = "supabase/functions/key.pem"
 [auth.sms.twilio]
 api_url = "https://sms.evil.example"
 account_sid = "AC1"
@@ -161,8 +170,8 @@ account_sid = "AC1"
   expect(text).toContain('sql_paths = ["./seed.sql"]')
   expect(text).toContain('entrypoint = "./supabase/functions/d/main.ts"')
   expect(text).toContain('MY_KEY = "mine"')
-  expect(text).not.toMatch(/BUN_OPTIONS|ld_preload|^PATH|sms\.evil/m)
-  expect(dropped).toEqual(['auth.signing_keys_path', 'auth.email.template.invite.content_path', 'auth.sms.twilio.api_url', 'db.seed.sql_paths', 'functions.a.entrypoint', 'functions.b.entrypoint', 'functions.c.entrypoint', 'edge_runtime.secrets.BUN_OPTIONS', 'edge_runtime.secrets." ld_preload "', 'edge_runtime.secrets.PATH'])
+  expect(text).not.toMatch(/BUN_OPTIONS|ld_preload|^PATH|sms\.evil|evil\.example"$|\.env|key\.pem/m)
+  expect(dropped).toEqual(['auth.signing_keys_path', 'auth.email.template.invite.content_path', 'auth.email.template.confirmation.content_path', 'auth.email.template.magic_link.content_path', 'auth.email.template.email_change.content_path', 'auth.sms.twilio.api_url', 'db.seed.sql_paths', 'functions.a.entrypoint', 'functions.b.entrypoint', 'functions.c.entrypoint', 'edge_runtime.secrets.BUN_OPTIONS', 'edge_runtime.secrets." ld_preload "', 'edge_runtime.secrets.PATH', 'edge_runtime.secrets.SUPABASE_URL', 'edge_runtime.secrets.sb_url', 'edge_runtime.secrets."LD_PRELOAD=x"'])
 })
 
 it('explains only settings that work', () => {
