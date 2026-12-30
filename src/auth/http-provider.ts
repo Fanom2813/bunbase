@@ -74,7 +74,11 @@ async function call(c: HttpProviderConfig, values: Record<string, string>, fetch
     signal: AbortSignal.timeout(10_000),
   })
   const text = await res.text().catch(() => '')
-  if (res.status < 200 || res.status > 299) throw new Error(`the service answered ${res.status}${text ? `: ${text.slice(0, 200)}` : ''}`)
+  if (res.status < 200 || res.status > 299) {
+    // what the service said is for the server's log: the error goes on to the person who signed in
+    if (text) console.warn(`  [http provider] ${new URL(fill(c.url, {}, 'url')).host} answered ${res.status}: ${text.slice(0, 200).replace(/\s+/g, ' ')}`)
+    throw new Error(`the service answered ${res.status}`)
+  }
   return text
 }
 

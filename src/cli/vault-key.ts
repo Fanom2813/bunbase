@@ -4,11 +4,12 @@
  * (made with the project, readable by its owner only), or, for a project that already has data and no such file, the key
  * derived from the JWT secret as before, so secrets it stored can still be opened.
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 
-export function projectVaultKey(dir: string, dataDir: string | undefined, env: NodeJS.ProcessEnv = process.env): string | undefined {
+/** `create`: only the command that starts the project makes a key; the others (migrate, status) use the one there is. */
+export function projectVaultKey(dir: string, dataDir: string | undefined, env: NodeJS.ProcessEnv = process.env, create = true): string | undefined {
   const given = env.BUNBASE_VAULT_KEY || env.VAULT_ENC_KEY
   if (given) return given
   const file = join(dir, '.bunbase', 'vault-key')
@@ -17,7 +18,7 @@ export function projectVaultKey(dir: string, dataDir: string | undefined, env: N
     if (key) return key
   }
   // a project with data from before has its secrets under the derived key; only a new one gets its own
-  if (!dataDir || existsSync(dataDir)) return undefined
+  if (!create || !dataDir || (existsSync(dataDir) && hasData(dataDir))) return undefined
   const key = randomBytes(32).toString('hex')
   mkdirSync(join(dir, '.bunbase'), { recursive: true })
   const tmp = `${file}.${process.pid}.tmp`
@@ -29,4 +30,13 @@ export function projectVaultKey(dir: string, dataDir: string | undefined, env: N
     throw e
   }
   return key
+}
+
+/** An empty folder (a wasm project's, made before its first start) is a project with no data. */
+const hasData = (dataDir: string): boolean => {
+  try {
+    return readdirSync(dataDir).length > 0
+  } catch {
+    return true // unreadable: do not decide it is new
+  }
 }

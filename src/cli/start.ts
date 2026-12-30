@@ -220,7 +220,7 @@ export async function runProject(opts: CliOptions): Promise<void> {
 
   if (opts.command === 'start' && opts.engine === 'native' && !opts.databaseUrl) await restoreArchive(opts, dataDir!)
   // before the engine makes the data directory: only a project that has none yet gets a key of its own
-  const vaultKey = opts.command === 'start' ? projectVaultKey(opts.dir, dataDir) : undefined
+  const vaultKey = projectVaultKey(opts.dir, dataDir, process.env, opts.command === 'start')
 
   if (readOnlyCommand) {
     if (await runViaServer(opts)) return

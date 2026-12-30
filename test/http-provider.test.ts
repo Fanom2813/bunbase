@@ -45,9 +45,9 @@ describe('your own SMS and mail service, from config.toml', () => {
     expect(JSON.parse(String(calls[0]!.init.body))).toEqual({ from: 'App <a@b.c>', to: 'u@x.y', subject: 'Hi', html: '<b>"x"</b>' })
   })
 
-  it('fails with what the service said when it does not answer 2xx', async () => {
+  it('fails with the status only, not what the service said, when it does not answer 2xx', async () => {
     const fetchImpl = (async () => new Response('bad number', { status: 422 })) as unknown as typeof fetch
-    await expect(new HttpSmsSender({ url: 'https://x.test/', body: '{}' }, fetchImpl).send({ to: '+1', body: 'x' })).rejects.toThrow('422: bad number')
+    await expect(new HttpSmsSender({ url: 'https://x.test/', body: '{}' }, fetchImpl).send({ to: '+1', body: 'x' })).rejects.toThrow(/answered 422$/)
   })
 
   it('refuses a url that is not http(s)', () => {
