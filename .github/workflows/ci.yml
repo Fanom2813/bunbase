@@ -1,4 +1,4 @@
-name: Test
+name: CI
 
 # Runs before every release (release.yml), and from the button in the Actions tab. Not on ordinary pushes.
 on:

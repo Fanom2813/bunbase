@@ -6,7 +6,7 @@ An ordinary push publishes nothing. A release is made when a version tag, such a
 
 ## Making a release
 
-1. Test what you changed. To run everything on GitHub first, press *Run workflow* under *Actions* → *Test*.
+1. Test what you changed. To run everything on GitHub first, press *Run workflow* under *Actions* → *CI*.
 2. On `main`, with everything committed: `bun run release`. [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version)
    reads the commit messages since the last release, picks the version, writes the changelog, commits and tags. This stays on your computer.
 3. `git push --follow-tags`. GitHub runs all tests on WASM and on PostgreSQL, builds the programs for macOS and Linux, checks that the
