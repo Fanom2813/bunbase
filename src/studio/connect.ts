@@ -65,8 +65,11 @@ export function Token() {
   ] });
 }
 export const Commands = () => jsx(Code, { value: [
-  "# bring the project's schema into supabase/migrations",
-  "bunbase db pull",
+  "# bring the project's settings, schema and functions here",
+  "bunbase pull",
+  "",
+  "# change supabase/config.toml, then send it to the project",
+  "bunbase config push",
   "",
   "# write a change, then run it on the project",
   "bunbase migration new add_todos",
@@ -77,6 +80,7 @@ export const Commands = () => jsx(Code, { value: [
   "",
   "# send supabase/functions to the project",
   "bunbase functions deploy",
+  "bunbase secrets set MY_KEY=value",
 ].join("\n") });
 /** What the home page gives to a coding assistant. Nothing in it is secret. */
 export const prompt = ({ project: p }) => [
@@ -99,6 +103,7 @@ export const prompt = ({ project: p }) => [
   "",
   "As we build, keep every change in my code. Do not use the Supabase CLI: these commands take its place.",
   "- Database: bunbase migration new <name>, write the SQL, then bunbase db push --dry-run. Tell me what will change and wait for my OK before bunbase db push --yes. Turn on row level security for new tables.",
+  "- Settings (sign-in, email, storage buckets, API): edit supabase/config.toml, which explains each one, then bunbase config diff. Tell me what will change and wait for my OK before bunbase config push --yes, as the project starts again. If I changed something in Studio, bunbase config pull brings it here. Never write a secret into that file: use env(NAME).",
   "- Types: bunbase gen types --linked > database.types.ts",
   "- Edge functions: bunbase functions new <name>, then, after my OK, bunbase functions deploy <name>. They run on Bun.",
 ].filter((l) => l !== undefined && l !== null && l !== false).join("\n");

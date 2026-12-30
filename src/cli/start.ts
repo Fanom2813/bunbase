@@ -11,7 +11,7 @@ import { describeConfig, settingsNow } from '../node/config-file.js'
 import { beginWithPushedConfig, hasPushedConfig, keepPushedConfig, restoreDatabase, takeConfig, templatesOf } from '../node/config-sync.js'
 import { loadProjectConfig } from '../node/load-config.js'
 import { loadFunctionEnv, loadFunctions } from '../node/load-functions.js'
-import { importProject, RESTORE_FILE } from '../node/native/dump.js'
+import { dumpSql, importProject, RESTORE_FILE } from '../node/native/dump.js'
 import { createNativeEngine } from '../node/native/engine.js'
 import { loadSupabaseProject } from '../node/project.js'
 import { findAvailablePort, serve } from '../node/server.js'
@@ -265,6 +265,12 @@ export async function runProject(opts: CliOptions): Promise<void> {
   let ownApi: StudioApi | undefined
   let reload: (() => Promise<void>) | undefined
   const { ref } = managed ?? PROJECT
+  const readSecrets = async () => {
+    const old = functionEnv
+    functionEnv = { ...cfg.functionSecrets, ...(await loadFunctionEnv(opts.dir)) }
+    served?.functions.setSecrets(functionEnv, old)
+  }
+  const api = () => studio?.api ?? (ownApi ??= new StudioApi(served!, studioOptions))
   const settings = (db: BunbaseBackend['db']) => ({ dir: opts.dir, ref, cfg, db, authDefaults: { ...cfg.auth.settings, smsTwilio, smsTestOtp } })
 
   const backend = await createBackend({
@@ -337,6 +343,14 @@ export async function runProject(opts: CliOptions): Promise<void> {
       token: () => accessToken(opts.dir),
       project: managed ?? { ref: PROJECT.ref, name: PROJECT.name },
       backend: () => served,
+      sql: (query) => api().sql(query),
+      functions,
+      secrets: () => functionEnv,
+      readSecrets: async () => {
+        await readSecrets()
+        await functions.reload() // the processes that run have the old ones
+      },
+      dump: opts.engine === 'native' && !opts.databaseUrl ? (what, schemas) => dumpSql(dataDir!, what, schemas) : undefined,
       config: (db) => describeConfig(settings(db)),
       templates: async (db) => templatesOf(opts.dir, await settingsNow(settings(db))),
       push: async (db, push) => {
@@ -355,7 +369,7 @@ export async function runProject(opts: CliOptions): Promise<void> {
         }
         return result
       },
-      mcp: (req, url) => (studio?.api ?? (ownApi ??= new StudioApi(served!, studioOptions))).handle(req, new URL(`/api/mcp${url.search}`, url), apiExternalUrl),
+      mcp: (req, url) => api().handle(req, new URL(`/api/mcp${url.search}`, url), apiExternalUrl),
     }),
     functionEnv,
     webhooks,
@@ -363,6 +377,14 @@ export async function runProject(opts: CliOptions): Promise<void> {
     s3: s3SettingsFromEnv(cfg.storage.s3ProtocolEnabled),
     log: (msg) => console.log(`  ${msg}`),
   })
+
+  if (before) {
+    // the settings from before are in the file again, and here in the database; nobody is served until both are read
+    await restoreDatabase(backend.db, before)
+    keepPushedConfig(opts.dir)
+    await backend.close()
+    startAgain({}, ['--port', String(port)])
+  }
 
   if (opts.command === 'migrate') {
     const applied = await backend.db.listAppliedMigrations()
@@ -401,11 +423,7 @@ export async function runProject(opts: CliOptions): Promise<void> {
     throw e
   })
   const server = await serve(backend, { port, host: opts.host })
-  functions.watch(async () => {
-    const before = functionEnv
-    functionEnv = { ...cfg.functionSecrets, ...(await loadFunctionEnv(opts.dir)) }
-    backend.functions.setSecrets(functionEnv, before)
-  })
+  functions.watch(readSecrets)
   studio = cfg.studio.enabled || managed ? openStudio(backend, opts, cfg, { port, siteUrl, apiExternalUrl }, studioOptions) : null
   served = backend
   // the port and the database are ours, so no other server is receiving into this folder
@@ -491,10 +509,6 @@ ${
   }
   // it serves, so the settings that were pushed last are fine
   keepPushedConfig(opts.dir)
-  if (before) {
-    await restoreDatabase(backend.db, before)
-    return reload()
-  }
   // A hard exit (uncaught crash) would otherwise leave the marker behind; readers
   // check the pid so it is not fatal, but clearing it keeps things tidy.
   process.once('exit', () => removeServerLock(opts.dir))

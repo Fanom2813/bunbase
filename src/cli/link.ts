@@ -21,6 +21,8 @@ import { REMOTE_PATH, type PushResult, type RemoteMigration, type RemoteProject 
 import type { MigrationFile } from '../types.js'
 import { makeAccessToken } from './access.js'
 import type { CliOptions } from './options.js'
+import { migrationRepair } from './remote.js'
+import { runProject } from './start.js'
 import { makeOwnFolder } from './own-secret.js'
 
 export interface Link {
@@ -81,7 +83,7 @@ export async function ask(link: Pick<Link, 'url' | 'token'>, path: string, body?
 }
 
 /** The projects the manager runs on this computer, whose folders are the user's own. */
-function projectsHere(): { settings: Settings; dir: (ref: string) => string } | undefined {
+export function projectsHere(): { settings: Settings; dir: (ref: string) => string } | undefined {
   const home = managerHome()
   try {
     return { settings: JSON.parse(readFileSync(join(home, 'manager.json'), 'utf8')) as Settings, dir: (ref) => join(home, 'projects', ref) }
@@ -212,7 +214,10 @@ export async function migration(opts: CliOptions): Promise<void> {
     if (!/^[\w-]+$/.test(name)) throw new ConfigError('Name a migration with letters, digits, - and _')
     return say(`Wrote ${await writeMigration(opts.dir, `${stamp()}_${name}`, '')}`)
   }
-  if (sub !== 'list') throw new ConfigError('usage: bunbase migration new <name>\n    bunbase migration list')
+  if (sub === 'up') return runProject({ ...opts, command: 'migrate' })
+  if (sub === 'repair') return migrationRepair(opts)
+  if (sub === 'fetch') return void (await withHistory(opts.dir, linked(opts.dir), true), say('This folder has the migrations the project ran.'))
+  if (sub !== 'list') throw new ConfigError('usage: bunbase migration new <name>\n    bunbase migration list | up | fetch\n    bunbase migration repair --status applied|reverted <version> ...')
   const [mine, theirs] = await both(opts.dir, linked(opts.dir))
   const versions = [...new Set([...mine.map((m) => versionOf(m.name)), ...theirs.map((m) => m.version)])].sort()
   console.log(`  ${'here'.padEnd(16)}${'project'.padEnd(16)}name`)

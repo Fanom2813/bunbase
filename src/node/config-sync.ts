@@ -201,6 +201,10 @@ export async function takeConfig(dir: string, ref: string, now: Table, db: Datab
     'auth.api_external_url': !!(process.env.BUNBASE_API_EXTERNAL_URL || process.env.GOTRUE_API_EXTERNAL_URL || process.env.API_EXTERNAL_URL),
   }
   const settings = push.settings.filter(({ path, value }) => {
+    if (nameOf(path) === 'auth.email.enable_signup' && valueAt(now, ['auth', 'enable_signup']) !== value && !push.settings.some((s) => nameOf(s.path) === 'auth.enable_signup')) {
+      kept.push('auth.email.enable_signup: auth.enable_signup decides it. Set that one')
+      return false
+    }
     const had = valueAt(now, path)
     if (had !== undefined && !isTable(had) && isSame(path, resolved(had, env), value)) return false
     if (!fixed[nameOf(path)]) return true

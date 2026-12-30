@@ -122,6 +122,32 @@ async function contentHash(stage: string): Promise<string> {
   return h.digest('hex')
 }
 
+export type DumpWhat = 'schema' | 'data' | 'roles'
+/** Schemas that Bunbase makes itself in every project. */
+const OWN_SCHEMAS = ['auth', 'storage', 'realtime', '_realtime', 'extensions', 'graphql', 'graphql_public', 'vault', 'cron', 'net', 'pgmq', 'pgsodium', 'bunbase', 'supabase_migrations', 'supabase_functions']
+
+/** `db dump`: SQL that makes the tables, or the rows, of a running project. By default without what Bunbase makes itself; of users and files, the rows. */
+export async function dumpSql(dataDir: string, what: DumpWhat, schemas: string[]): Promise<string> {
+  const { engine, socketDir, port } = await postmasterFor(dataDir)
+  const stage = await mkdtemp(join(tmpdir(), 'bunbase-dump-'))
+  const file = join(stage, 'dump.sql')
+  try {
+    const conn = await pgArgs(socketDir, port)
+    if (what === 'roles') await run(await pgTool('pg_dumpall'), [...conn, '--roles-only', '--no-role-passwords', '-f', file])
+    else {
+      const left = OWN_SCHEMAS.filter((s) => what === 'schema' || (s !== 'auth' && s !== 'storage'))
+      // a name in quotes is no pattern
+      const which = schemas.length ? schemas.map((s) => `--schema="${s.replaceAll('"', '""')}"`) : left.map((s) => `--exclude-schema=${s}`)
+      const state = what === 'data' ? ['--exclude-table=auth.config', '--exclude-table=auth.schema_migrations', '--exclude-table=storage.migrations'] : []
+      await run(await pgTool('pg_dump'), [...conn, '-d', 'postgres', what === 'data' ? '--data-only' : '--schema-only', '--quote-all-identifiers', ...which, ...state, '-f', file])
+    }
+    return (await Bun.file(file).text()).replace(/^\\(un)?restrict .*$\n?/gm, '')
+  } finally {
+    await engine.close()
+    await rm(stage, { recursive: true, force: true })
+  }
+}
+
 /** Export the database and stored files to `outFile`. */
 export async function exportProject(opts: ExportOptions): Promise<{ bytes: number; manifest: DumpManifest }> {
   const stage = await mkdtemp(join(tmpdir(), 'tb-export-'))

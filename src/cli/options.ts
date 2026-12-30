@@ -77,10 +77,24 @@ export interface CliOptions {
   dryRun: boolean
   /** `db push --yes`: do not ask */
   yes: boolean
+  json?: boolean
+  reveal?: boolean
+  recursive?: boolean
+  all?: boolean
+  dataOnly?: boolean
+  roleOnly?: boolean
+  schema?: string
+  /** `migration repair --status` */
+  status?: string
+  envFile?: string
+  algorithm?: string
+  role?: string
+  sub?: string
+  validFor?: string
 }
 
-const VALUE_FLAGS = ['port', 'host', 'dir', 'data-dir', 'storage-dir', 'storage', 'jwt-secret', 'database-url', 'db-pool', 'file', 'out', 'url', 'engine', 'project-ref'] as const
-const SHORT = { p: 'port', f: 'file', o: 'out', h: 'help' } as const
+const VALUE_FLAGS = ['port', 'host', 'dir', 'data-dir', 'storage-dir', 'storage', 'jwt-secret', 'database-url', 'db-pool', 'file', 'out', 'url', 'engine', 'project-ref', 'schema', 'status', 'env-file', 'algorithm', 'role', 'sub', 'valid-for'] as const
+const SHORT = { p: 'port', f: 'file', o: 'out', h: 'help', s: 'schema', r: 'recursive' } as const
 
 /** The flags, read with Bun's `util.parseArgs`. A flag that takes a value takes the next word as it, even one that starts with `-` (a secret can). */
 function parseFlags(args: string[]) {
@@ -99,6 +113,8 @@ function parseFlags(args: string[]) {
       storage: { type: 'string' }, 'jwt-secret': { type: 'string' }, 'database-url': { type: 'string' }, file: { type: 'string' }, out: { type: 'string' },
       url: { type: 'string' }, engine: { type: 'string' }, 'project-ref': { type: 'string' },
       linked: { type: 'boolean' }, local: { type: 'boolean' }, 'dry-run': { type: 'boolean' }, yes: { type: 'boolean' }, typescript: { type: 'boolean' },
+      schema: { type: 'string' }, status: { type: 'string' }, 'env-file': { type: 'string' }, algorithm: { type: 'string' }, role: { type: 'string' }, sub: { type: 'string' }, 'valid-for': { type: 'string' },
+      json: { type: 'boolean' }, reveal: { type: 'boolean' }, recursive: { type: 'boolean' }, all: { type: 'boolean' }, 'data-only': { type: 'boolean' }, 'role-only': { type: 'boolean' },
       memory: { type: 'boolean' }, force: { type: 'boolean' }, s3: { type: 'boolean' }, prod: { type: 'boolean' }, prune: { type: 'boolean' }, help: { type: 'boolean' },
     },
   })
@@ -187,6 +203,8 @@ export function parseArgs(argv: string[]): CliOptions {
   if (values.linked || values.local) opts.linked = !values.local
   if (values['dry-run']) opts.dryRun = true
   if (values.yes) opts.yes = true
+  const { json, reveal, recursive, all, schema, status, algorithm, role, sub } = values
+  Object.assign(opts, { json, reveal, recursive, all, schema, status, algorithm, role, sub, dataOnly: values['data-only'], roleOnly: values['role-only'], envFile: values['env-file'], validFor: values['valid-for'] })
   // an empty BUNBASE_ENGINE (`BUNBASE_ENGINE= bunbase start`) means unset
   if (values.engine !== undefined) {
     opts.engine = engineNamed(values.engine, '--engine')
@@ -294,7 +312,31 @@ To work on a project that runs somewhere else, as with the Supabase CLI:
              show what config push would change
   config validate
              check supabase/config.toml
+  pull       config pull, db pull and functions download, one after the other
+  migration up
+             the same as migrate: run this folder's migrations on its own database
+  migration fetch
+             write the migrations the project ran into supabase/migrations
+  migration repair --status applied|reverted <version ...>
+             correct which migrations the project believes it ran. No SQL is run
+  db query "<sql>"
+             run SQL on the project (-f <file>; --json)
+  db dump    print the project's schema as SQL (--data-only, --role-only, -s <schemas>, -f <file>)
+  functions list, functions download [name ...], functions delete <name>
+  secrets list, secrets set NAME=value ... (--env-file <file>), secrets unset NAME ... (--all)
+             what the project's functions find in process.env
+  storage ls|cp|mv|rm
+             its files, as ss:///bucket/path (-r for a whole folder)
+  seed buckets
+             make the buckets of supabase/config.toml there
+  projects list, projects api-keys (--reveal)
+  inspect db <report>
+             db-stats, table-sizes, index-usage, unused-indexes, locks, ... (without a name it lists them)
   db pull, db diff --linked, gen types --linked and functions deploy work with it too
+
+  gen signing-key, gen bearer-jwt
+             a key to sign tokens with; a token for a role, signed with this folder's secret
+  stop       stop what bunbase start runs in this folder
 
 Options:
       --prod            start for real use: on the network, in production mode, with a secret

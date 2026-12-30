@@ -9,13 +9,14 @@
  *   bunbase keys      print anon/service_role keys for the JWT secret
  */
 import { startAgain } from './cli/again.js'
-import { config } from './cli/config.js'
+import { config, configPush } from './cli/config.js'
 import { dbArchive, dbDiff, dbPristine, dbPull, dbReset, inspect } from './cli/db.js'
 import { chooseEngine, engineCommand } from './cli/engine.js'
 import { dbPush, init, link, linkedTypes, migration, readLink, unlink } from './cli/link.js'
 import { manage } from './cli/manager.js'
 import { parseArgs, printHelp, resolveDataDir, type CliOptions } from './cli/options.js'
 import { refuseIfServerRunning, refuseIfUnshareableServer } from './cli/running-server.js'
+import { dbDump, dbQuery, functionsDelete, functionsDownload, functionsList, genKey, inspectRemote, isHosted, projects, pull, secrets, stop, storageFiles } from './cli/remote.js'
 import { s3SettingsFromEnv } from './cli/settings.js'
 import { runProject } from './cli/start.js'
 import { createBackend, deriveS3Credentials, generateTypes } from './index.js'
@@ -29,6 +30,7 @@ import { BUNBASE_BUILD } from './types.js'
 
 async function genTypes(opts: CliOptions): Promise<void> {
   // `bunbase gen types [typescript]` - emit a Supabase-shaped Database type to stdout
+  if (opts.positionals[0] === 'signing-key' || opts.positionals[0] === 'bearer-jwt') return genKey(opts)
   if (opts.linked) return void process.stdout.write(await linkedTypes(opts))
   const project = await loadSupabaseProject(opts.dir)
   const backend = await createBackend({
@@ -43,8 +45,11 @@ async function genTypes(opts: CliOptions): Promise<void> {
 async function functions(opts: CliOptions): Promise<void> {
   const [sub, ...names] = opts.positionals
   if (sub === 'new' && names.length === 1) return void console.log(`  wrote ${await newFunction(opts.dir, names[0])}`)
+  if (sub === 'list') return functionsList(opts)
+  if (sub === 'delete') return functionsDelete(opts)
+  if (sub === 'download') return functionsDownload(opts, names)
   if (sub !== 'deploy') {
-    console.error('usage: bunbase functions new <name>\n       bunbase functions deploy [name ...] [--url <server>] [--prune]')
+    console.error('usage: bunbase functions list | download [name ...] | delete <name>\n       bunbase functions new <name>\n       bunbase functions deploy [name ...] [--url <server>] [--prune]')
     process.exit(1)
   }
   // a server that was named goes before the linked project
@@ -82,22 +87,19 @@ async function keys(opts: CliOptions): Promise<void> {
 }
 
 async function storageSync(opts: CliOptions): Promise<void> {
-  if (opts.positionals[0] !== 'sync') {
-    console.error('usage: bunbase storage sync')
-    process.exit(1)
-  }
+  if (opts.positionals[0] !== 'sync') return storageFiles(opts)
   refuseIfServerRunning(resolveDataDir(opts), 'storage sync')
   refuseIfUnshareableServer(opts, 'storage sync')
   await runProject(opts)
 }
 
 type Command = (opts: CliOptions) => Promise<void>
-const DB: Record<string, Command> = { diff: dbDiff, pull: dbPull, push: dbPush, export: dbArchive, import: dbArchive, pristine: dbPristine, reset: dbReset }
+const DB: Record<string, Command> = { query: dbQuery, dump: dbDump, diff: dbDiff, pull: dbPull, push: dbPush, export: dbArchive, import: dbArchive, pristine: dbPristine, reset: dbReset }
 
 async function db(opts: CliOptions): Promise<void> {
   const sub = opts.positionals[0]
   if (!Object.hasOwn(DB, sub ?? '')) {
-    console.error(`unknown db subcommand: ${sub ?? '(none)'} (supported: reset, diff, pull, push, export, import, pristine)`)
+    console.error(`unknown db subcommand: ${sub ?? '(none)'} (supported: reset, diff, pull, push, query, dump, export, import, pristine)`)
     process.exit(1)
   }
   await DB[sub](opts)
@@ -116,12 +118,18 @@ async function start(opts: CliOptions): Promise<void> {
   }
 }
 
-const COMMANDS: Record<string, Command> = { manager: manage, init, link, unlink, migration, config, start, engine: engineCommand, migrate: runProject, status: runProject, storage: storageSync, db, inspect, gen: genTypes, functions, keys }
+async function seed(opts: CliOptions): Promise<void> {
+  if (opts.positionals[0] !== 'buckets') throw new ConfigError('usage: bunbase seed buckets')
+  await configPush(opts, (path) => path[0] === 'storage' && path[1] === 'buckets')
+}
+
+const COMMANDS: Record<string, Command> = { manager: manage, init, link, unlink, migration, config, pull, secrets, projects, stop, seed, start, engine: engineCommand, migrate: runProject, status: runProject, storage: storageSync, db, inspect: (opts) => (opts.positionals[0] === 'db' ? inspectRemote(opts) : inspect(opts)), gen: genTypes, functions, keys }
 
 async function main(): Promise<void> {
   if (['--version', '-v', 'version'].includes(process.argv[2])) return console.log(BUNBASE_BUILD)
   const opts = parseArgs(process.argv.slice(2))
   if (!Object.hasOwn(COMMANDS, opts.command)) {
+    if (isHosted(opts.command)) throw new ConfigError(`"${opts.command}" is about Supabase's hosted service, so Bunbase does not have it. To work on a project: bunbase link <its address>`)
     console.error(`unknown command: ${opts.command}`)
     printHelp()
     process.exit(1)

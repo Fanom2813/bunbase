@@ -33,12 +33,13 @@ const print = (changes: Change[]) => {
 }
 
 /** What this folder says, for the project. A secret that this computer does not have is not sent, so the project keeps its own. */
-function toPush(dir: string): { push: ConfigPush; unset: string[]; here: string[] } {
+function toPush(dir: string, only: (path: string[]) => boolean): { push: ConfigPush; unset: string[]; here: string[] } {
   const env = environment(dir)
   const push: ConfigPush = { settings: [], templates: {}, apply: false }
   const unset: string[] = []
   const here: string[] = []
   for (const { path, value } of settingsIn(readConfig(dir).table)) {
+    if (!only(path)) continue
     if (isTemplate(path)) {
       const file = resolve(dir, String(value))
       if (!existsSync(file)) throw new ConfigError(`${nameOf(path)} names a file that is not there: ${file}`)
@@ -55,8 +56,8 @@ function toPush(dir: string): { push: ConfigPush; unset: string[]; here: string[
 const send = async (link: Link, push: ConfigPush) => (await (await ask(link, '/config', push)).json()) as ConfigPushResult
 const project = async (link: Link) => (await (await ask(link, '/project')).json()) as RemoteProject
 
-async function compare(opts: CliOptions, link: Link) {
-  const mine = toPush(opts.dir)
+async function compare(opts: CliOptions, link: Link, only: (path: string[]) => boolean = () => true) {
+  const mine = toPush(opts.dir, only)
   const { changes, kept } = await send(link, mine.push)
   if (mine.unset.length) say(`Not set on this computer, so ${link.name} keeps what it has: ${mine.unset.join(', ')}`)
   if (mine.here.length) say(`For this computer only, so not sent: ${mine.here.join(', ')}`)
@@ -72,9 +73,10 @@ async function configDiff(opts: CliOptions): Promise<void> {
   print(changes)
 }
 
-async function configPush(opts: CliOptions): Promise<void> {
+/** `only`: the settings to send, where not all are meant. */
+export async function configPush(opts: CliOptions, only: (path: string[]) => boolean = () => true): Promise<void> {
   const link = linked(opts.dir)
-  const { push, changes } = await compare(opts, link)
+  const { push, changes } = await compare(opts, link, only)
   if (!changes.length) return say(`${link.name} is up to date.`)
   say(`${opts.dryRun ? 'Would change' : 'To change'} on ${link.name} (${link.url}):`)
   print(changes)
@@ -114,10 +116,16 @@ export async function configPull(opts: CliOptions): Promise<void> {
   const files: [string, string][] = []
   const notes: string[] = []
   const wanted: string[] = []
-  for (const { path, value } of settingsIn(Bun.TOML.parse(copy.text) as Table)) {
+  const theirs = Bun.TOML.parse(copy.text) as Table
+  /** whether a secret of this computer goes with the settings beside this one: the one it has there, or one that is set under the name that comes */
+  const hasSecret = (path: string[]) => {
+    const beside = (t: Table) => settingsIn((valueAt(t, path.slice(0, -1)) as Table) ?? {}).map((s) => ({ path: [...path.slice(0, -1), ...s.path], value: s.value }))
+    return beside(table).some((s) => shown(s.path, s.value) === '(secret)' || ENV_REF.test(String(s.value))) || beside(theirs).some((s) => env[ENV_REF.exec(String(s.value))?.[1] ?? ''] !== undefined)
+  }
+  for (const { path, value } of settingsIn(theirs)) {
     if (!isShared(path)) continue
     // a secret that stays must not be sent to an address that comes from elsewhere
-    if (/(host|port|uri|url)$/.test(path.at(-1)!) && !isSame(path, valueAt(table, path), value) && settingsIn((valueAt(table, path.slice(0, -1)) as Table) ?? {}).some((s) => shown([...path.slice(0, -1), ...s.path], s.value) === '(secret)' || ENV_REF.test(String(s.value)))) {
+    if (/(host|port|uri|url)$/.test(path.at(-1)!) && !isSame(path, valueAt(table, path), value) && hasSecret(path)) {
       notes.push(`${nameOf(path)} is ${shown(path, value)} there. The secret beside it would be sent to that address, so change it by hand if it is right`)
       continue
     }
