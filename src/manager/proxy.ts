@@ -141,6 +141,7 @@ export function nginxHelper(nginx: { program: string; main: string; prefix: stri
 set -eu
 PATH=/usr/sbin:/usr/bin:/sbin:/bin; LC_ALL=C; export PATH LC_ALL
 umask 022
+cd / # modules may look for code where they are started
 FILE='${file}'
 NGINX='${nginx.program}'
 MAIN='${nginx.main}'
@@ -155,9 +156,9 @@ add() { grep -Fqx -- "$1" "$work/seen" || { printf '%s\\n' "$1" >> "$work/seen";
 # What follows a directive, wherever it stands: read with and without comments, as rather a path too many than one missed.
 # "!" stands for a path that is not plain (spaces, escapes), and for directives that make root's nginx load other code.
 named() { { cat "$2"; echo; sed -E 's/(^|[[:space:];{}])#.*/\\1/' "$2"; } | tr -s '[:space:];{}' '\\n' | awk -v name="$1" -v q="'" '
-  before { a = substr($0, 1, 1); z = substr($0, length($0)); if (index($0, "\\\\") || ((a == q || a == "\\"") && (length($0) < 2 || z != a))) print "!"; else { gsub("[\\"" q "]", ""); print } }
+  before && !/^#/ { a = substr($0, 1, 1); if (a == q || a == "\\"") { n = length($0); $0 = n > 1 && substr($0, n) == a ? substr($0, 2, n - 2) : "!" }; print /^[A-Za-z0-9_.\\/*?@:+,~-]+$/ ? $0 : "!" }
   { gsub("[\\"" q "]", ""); before = $0 == name }
-  /^(perl_|lua_package_|init_by_lua|passenger_)/ { print "!" }'; }
+  /^(perl_|lua_|mruby_|passenger_)|_by_lua/ { print "!" }'; }
 unclear() { echo "$1 loads code or files in a way that cannot be checked, so nginx cannot be run as root for Bunbase" >&2; exit 3; }
 while [ -s "$work/todo" ]; do
   : > "$work/next"
@@ -179,7 +180,7 @@ while [ -s "$work/todo" ]; do
       done < "$work/names"
       named load_module "$path" > "$work/names"
       while read -r name; do
-        case "$name" in !) unclear "$path" ;; /*) ;; *) name="$PREFIX/$name" ;; esac
+        case "$name" in !|*lua*|*perl*|*mruby*|*passenger*) unclear "$path" ;; /*) ;; *) name="$PREFIX/$name" ;; esac
         add "path $name"
       done < "$work/names"
     fi
