@@ -181,10 +181,10 @@ export class ObjectRows {
   }
 
   /** The insert every write comes down to. `conflict` follows it. */
-  private insert(q: Querier, ctx: RequestContext, o: ObjectWrite, version: string, versioned: boolean, conflict: string): Promise<{ rows: unknown[] }> {
+  private insert(q: Querier, ctx: RequestContext, o: ObjectWrite, version: string, versioned: boolean, conflict: string, returning = true): Promise<{ rows: unknown[] }> {
     return q(
       `insert into storage.objects (bucket_id, name, owner, owner_id, metadata, user_metadata, version, created_at, updated_at, is_versioned)
-       values ($1, $2, $3::text::uuid, $4::text, $5::jsonb, $6::jsonb, $7, $8::timestamptz, $8::timestamptz, $9::boolean) ${conflict} returning *`,
+       values ($1, $2, $3::text::uuid, $4::text, $5::jsonb, $6::jsonb, $7, $8::timestamptz, $8::timestamptz, $9::boolean) ${conflict}${returning ? ' returning *' : ''}`,
       [
         o.bucketId, o.key, ...ownerColumns(ctx), JSON.stringify(o.metadata), o.userMetadata == null ? null : JSON.stringify(o.userMetadata),
         version, monotonicNow(), versioned,
@@ -198,7 +198,7 @@ export class ObjectRows {
   /** Try a write as the caller, whatever the bucket keeps: their policies judge a write over what the name shows now. */
   private async tryWrite(q: Querier, ctx: RequestContext, o: ObjectWrite, over: boolean): Promise<void> {
     // as a version, so that it can't clash with a null version that is no longer current
-    await this.insert(q, ctx, o, crypto.randomUUID(), true, over ? `on conflict ${this.onCurrent} ${ObjectRows.REPLACE}` : '')
+    await this.insert(q, ctx, o, crypto.randomUUID(), true, over ? `on conflict ${this.onCurrent} ${ObjectRows.REPLACE}` : '', false)
   }
 
   private async hiddenByMarker(o: ObjectWrite): Promise<boolean> {
@@ -235,7 +235,12 @@ export class ObjectRows {
       const guard = this.db.engine.minimalBootstrap ? '' : 'where not objects.is_versioned'
       const conflict = o.upsert ? `on conflict ${this.onCurrent} ${ObjectRows.REPLACE} ${guard}` : ''
       try {
-        const res = await this.insert((sql, params) => this.db.queryAs(ctx, sql, params), ctx, o, version, false, conflict)
+        // As Supabase: an INSERT policy is enough. Returning the row would need a SELECT policy too, so it is read back as the owner.
+        const res = await this.db.withContext(ctx, async (q) => {
+          await this.insert(q, ctx, o, version, false, conflict, false)
+          await q(`select set_config('role', 'none', true)`)
+          return q(`select * from storage.objects where bucket_id = $1 and name = $2 and version = $3`, [o.bucketId, o.key, version])
+        })
         const row = res.rows[0] as ObjectRow | undefined
         if (row) return { row, undo: () => this.restore(row, replaced, undefined) }
       } catch (e) {
