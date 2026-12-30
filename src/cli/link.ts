@@ -12,6 +12,7 @@ import { managerHome, type Settings } from '../manager/projects.js'
 import { ConfigError } from '../node/config-toml.js'
 import { ddlFor, shadowNativeDataDir } from '../node/db-diff.js'
 import { loadProjectConfig } from '../node/load-config.js'
+import { hasEnginePackages, installEnginePackages } from '../node/engine-packages.js'
 import { createNativeEngine } from '../node/native/engine.js'
 import { loadSupabaseProject } from '../node/project.js'
 import { REMOTE_PATH, type PushResult, type RemoteMigration, type RemoteProject } from '../node/remote.js'
@@ -44,7 +45,7 @@ function linked(dir: string): Link {
   return link
 }
 
-const isThisComputer = (host: string) => host === 'localhost' || host.endsWith('.localhost') || host === '[::1]' || /^127\./.test(host)
+const isThisComputer = (host: string) => host === 'localhost' || host.endsWith('.localhost') || host === '[::1]' || /^127(\.\d{1,3}){3}$/.test(host)
 const isOwnNetwork = (host: string) => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)[\d.]+$/.test(host) || host.endsWith('.local')
 
 /** The project's address, without a path. The token must not cross the internet in the clear. */
@@ -160,16 +161,20 @@ export async function init(opts: CliOptions): Promise<void> {
 }
 
 async function writeMigration(dir: string, name: string, sql: string): Promise<string> {
+  if (!/^\d+_[\w-]+$/.test(name)) throw new ConfigError(`"${name}" is not a name for a migration`)
   const path = join(migrationsDir(dir), `${name}.sql`)
   mkdirSync(dirname(path), { recursive: true })
   writeFileSync(path, sql, { flag: 'wx' })
   return path
 }
 
-const both = async (dir: string, link: Pick<Link, 'url' | 'token'>): Promise<[MigrationFile[], RemoteMigration[]]> => [
-  (await loadSupabaseProject(dir)).migrations,
-  (await (await ask(link, '/migrations')).json()) as RemoteMigration[],
-]
+async function both(dir: string, link: Pick<Link, 'url' | 'token'>): Promise<[MigrationFile[], RemoteMigration[]]> {
+  const theirs = (await (await ask(link, '/migrations')).json()) as RemoteMigration[]
+  // versions become names of files
+  const odd = theirs.find((m) => typeof m.version !== 'string' || !/^\d+$/.test(m.version))
+  if (odd) throw new ConfigError(`${link.url} has a migration whose version is not a number: ${JSON.stringify(odd.version)}`)
+  return [(await loadSupabaseProject(dir)).migrations, theirs]
+}
 
 /** `bunbase migration new <name>` and `migration list`. */
 export async function migration(opts: CliOptions): Promise<void> {
@@ -212,15 +217,22 @@ export async function dbPush(opts: CliOptions): Promise<void> {
   if (failed) throw new ConfigError(`${failed.name} failed, and changed nothing: ${failed.error}`)
 }
 
-/** What the linked project has that the migrations it ran do not make, as DDL. */
+/**
+ * What the linked project has that the migrations it ran do not make, as DDL. Its SQL is run here to find that out, before
+ * anybody has read it, and in PostgreSQL a superuser can start programs. So that happens in WebAssembly, which cannot.
+ */
 async function remoteChanges(opts: CliOptions, link: Link, applied: MigrationFile[]): Promise<string[]> {
-  if (opts.engine === 'pgmem') throw new ConfigError('This compares two real databases: add --engine native')
+  const native = opts.engineTyped && opts.engine === 'native'
+  if (!native && !hasEnginePackages('wasm')) await installEnginePackages('wasm', say)
   const live = snapshotFromJson(await (await ask(link, '/schema')).text())
   const shadow = await createBackend({
-    engine: opts.engine === 'native' ? await createNativeEngine({ dataDir: shadowNativeDataDir(), log: say }) : undefined,
+    engine: native ? await createNativeEngine({ dataDir: shadowNativeDataDir(), log: say }) : undefined,
     autoExposeNewTables: loadProjectConfig(opts.dir).api.autoExposeNewTables,
     migrations: applied,
     log: () => {},
+  }).catch((e: Error) => {
+    const other = native ? '' : `\n    If it needs something that only the native engine has, and you trust that server with this computer: add --engine native`
+    throw new ConfigError(`The migrations of ${link.name} do not run here: ${e.message}${other}`)
   })
   try {
     return await ddlFor(shadow.db, live, 'public')

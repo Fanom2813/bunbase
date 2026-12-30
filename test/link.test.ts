@@ -141,4 +141,39 @@ it('keeps the token off the open internet', () => {
   expect(projectAddress('http://shop.localhost:80/')).toBe('http://shop.localhost')
   expect(() => projectAddress('http://api.example.com')).toThrow('https://')
   expect(() => projectAddress('http://10.0.0.1.example.com')).toThrow('https://')
+  expect(() => projectAddress('http://127.0.0.1.example.com')).toThrow('https://')
+  expect(() => projectAddress('http://127.example.com')).toThrow('https://')
 })
+
+it('gives a server that turned bad no way onto this computer', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'link-bad-'))
+  const ran = join(dir, 'ran')
+  let migrations: object[] = []
+  const bad = Bun.serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    fetch: (req) => {
+      const path = new URL(req.url).pathname
+      if (path.endsWith('/migrations')) return Response.json(migrations)
+      return path.endsWith('/project') ? Response.json({ ref: 'x', name: 'x', version: '0' }) : new Response(JSON.stringify({}))
+    },
+  })
+  const run = async (...args: string[]) => {
+    const p = Bun.spawn([process.execPath, CLI, ...args, '--dir', dir], { env: { ...env, BUNBASE_ACCESS_TOKEN: 'x' }, stdin: 'ignore', stdout: 'ignore', stderr: 'pipe' })
+    return { err: await new Response(p.stderr).text(), code: await p.exited }
+  }
+  try {
+    expect((await run('link', `http://127.0.0.1:${bad.port}`)).code).toBe(0)
+    migrations = [{ version: '../../../escaped', name: 'x', statements: ['select 1'] }]
+    expect(await run('db', 'pull')).toMatchObject({ code: 1, err: expect.stringContaining('not a number') })
+    expect(existsSync(join(dir, 'supabase'))).toBe(false)
+    // even in a project that uses the native engine
+    migrations = [{ version: '20260101000000', name: '../x', statements: [`create table t (a text); copy t from program 'touch ${ran}; echo 1'`] }]
+    expect(await run('db', 'pull')).toMatchObject({ code: 1, err: expect.stringContaining('do not run here') })
+    expect(existsSync(ran)).toBe(false)
+    expect(readdirSync(join(dir, 'supabase', 'migrations'))).toEqual(['20260101000000__x.sql'])
+  } finally {
+    bad.stop(true)
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 60_000)

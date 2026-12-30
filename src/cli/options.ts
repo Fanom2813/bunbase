@@ -54,6 +54,8 @@ export interface CliOptions {
   engine: EngineName
   /** nobody chose {@link engine}: no flag, no variable, no earlier choice for this project */
   engineIsDefault: boolean
+  /** it was typed: `--engine` */
+  engineTyped: boolean
   /** connect to an external Postgres instead of the embedded engine */
   databaseUrl?: string
   /** output migration name for `db diff -f`, if given */
@@ -128,6 +130,7 @@ export function parseArgs(argv: string[]): CliOptions {
     memory: false,
     engine: DEFAULT_ENGINE,
     engineIsDefault: false,
+    engineTyped: false,
     databaseUrl: process.env.BUNBASE_DATABASE_URL || process.env.DATABASE_URL || undefined,
     force: false,
     s3: false,
@@ -185,7 +188,10 @@ export function parseArgs(argv: string[]): CliOptions {
   if (values['dry-run']) opts.dryRun = true
   if (values.yes) opts.yes = true
   // an empty BUNBASE_ENGINE (`BUNBASE_ENGINE= bunbase start`) means unset
-  if (values.engine !== undefined) opts.engine = engineNamed(values.engine, '--engine')
+  if (values.engine !== undefined) {
+    opts.engine = engineNamed(values.engine, '--engine')
+    opts.engineTyped = true
+  }
   else if (process.env.BUNBASE_ENGINE) opts.engine = engineNamed(process.env.BUNBASE_ENGINE, 'BUNBASE_ENGINE')
   else {
     const chosen = readEngineChoice(opts.dir)

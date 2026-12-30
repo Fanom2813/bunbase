@@ -18,6 +18,9 @@ bunbase functions deploy
 - `db push` lists the migrations and asks first. `--dry-run` only lists them, `--yes` does not ask. One that fails changes nothing.
 - `db pull` writes the migrations the project ran, and one more for what was changed in Studio without any. `--local` looks at
   this folder's own database instead. `db diff --linked` prints those changes without saving them.
+- To compare, `db pull` and `db diff --linked` run the project's migrations in a throwaway WebAssembly database, where SQL cannot reach
+  your computer. Read what was pulled before you run it with `bunbase start`. If a migration needs the native engine, `--engine native`
+  uses that instead: only for a server you trust.
 - `migration list` shows which migrations are here and which the project ran. `unlink` forgets the project.
 
 It covers the `public` schema (tables, keys, indexes, enums, sequences, views, functions, triggers, row level security, policies and
