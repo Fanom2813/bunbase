@@ -75,8 +75,16 @@ async function call(c: HttpProviderConfig, values: Record<string, string>, fetch
   })
   const text = await res.text().catch(() => '')
   if (res.status < 200 || res.status > 299) {
-    // what the service said is for the server's log: the error goes on to the person who signed in
-    if (text) console.warn(`  [http provider] ${new URL(fill(c.url, {}, 'url')).host} answered ${res.status}: ${text.slice(0, 200).replace(/\s+/g, ' ')}`)
+    // The log says who answered and how. What it said may repeat the code or the number, so it is logged only when asked for,
+    // and then without the values that were sent.
+    const host = new URL(fill(c.url, {}, 'url')).host
+    let detail = ''
+    if (text && process.env.BUNBASE_LOG_PROVIDER_BODY === '1') {
+      detail = text
+      for (const v of Object.values(values)) if (v.length > 2) detail = detail.split(v).join('[redacted]').split(JSON.stringify(v).slice(1, -1)).join('[redacted]')
+      detail = `: ${detail.slice(0, 200).replace(/\s+/g, ' ')}`
+    }
+    console.warn(`  [http provider] ${host} answered ${res.status}${detail}`)
     throw new Error(`the service answered ${res.status}`)
   }
   return text

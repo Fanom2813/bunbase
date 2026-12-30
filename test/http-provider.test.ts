@@ -50,6 +50,24 @@ describe('your own SMS and mail service, from config.toml', () => {
     await expect(new HttpSmsSender({ url: 'https://x.test/', body: '{}' }, fetchImpl).send({ to: '+1', body: 'x' })).rejects.toThrow(/answered 422$/)
   })
 
+  it('logs who answered, never what they said unless asked, and then without the code or the number', async () => {
+    const fetchImpl = (async () => new Response('bad number +256700000001 code 123456', { status: 422 })) as unknown as typeof fetch
+    const logged: string[] = []
+    const warn = console.warn
+    console.warn = (m: string) => void logged.push(String(m))
+    try {
+      await new HttpSmsSender({ url: 'https://x.test/', body: '{}' }, fetchImpl).send({ to: '+256700000001', body: 'Code 123456', code: '123456' }).catch(() => {})
+      process.env.BUNBASE_LOG_PROVIDER_BODY = '1'
+      await new HttpSmsSender({ url: 'https://x.test/', body: '{}' }, fetchImpl).send({ to: '+256700000001', body: 'Code 123456', code: '123456' }).catch(() => {})
+    } finally {
+      console.warn = warn
+      delete process.env.BUNBASE_LOG_PROVIDER_BODY
+    }
+    expect(logged[0]).toBe('  [http provider] x.test answered 422')
+    expect(logged[1]).toContain('bad number [redacted] code [redacted]')
+    expect(logged.join('')).not.toContain('123456')
+  })
+
   it('refuses a url that is not http(s)', () => {
     expect(() => validateHttpProvider({ url: 'ftp://x' }, 'auth.sms.http')).toThrow('http or https')
     expect(() => validateHttpProvider({ url: 'nope' }, 'auth.sms.http')).toThrow('not a valid URL')
