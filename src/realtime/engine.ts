@@ -454,6 +454,8 @@ export class RealtimeEngine {
         try {
           const before = channel.access
           const access = channel.private ? await this.authorize(channel.topic, ctx, channel.presenceEnabled) : null
+          // the new token may read tables the first one could not: have their changes reported (before the check below, with no await after it)
+          for (const b of channel.bindings) await this.db.watchTables(ctx.role, b.schema, b.table).catch(() => 0)
           if (conn.channels.get(channel.topic) !== channel) return // left meanwhile
           if (before && access && (['r:broadcast', 'r:presence'] as const).some((r) => before.has(r) && !access.has(r) && (r === 'r:broadcast' || channel.presenceEnabled))) {
             throw new Refused('ReadPermissionsRevoked', `You no longer have permission to read from this Channel topic: ${subTopicOf(channel.topic)}`)
@@ -461,8 +463,6 @@ export class RealtimeEngine {
           channel.ctx = ctx
           channel.token = token
           channel.access = access
-          // the new token may read tables the first one could not: have their changes reported
-          for (const b of channel.bindings) await this.db.watchTables(ctx.role, b.schema, b.table).catch(() => 0)
           this.enterRooms(conn, channel)
           if (access && !access.has('w:presence')) this.untrack(channel)
           if (channel.presenceEnabled && access && !before?.has('r:presence') && access.has('r:presence')) this.sendPresenceState(conn, channel)
