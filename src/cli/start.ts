@@ -23,6 +23,7 @@ import { PROJECT, StudioApi, type StudioApiOptions } from '../studio/api.js'
 import { isLoopback, startStudio, type RunningStudio } from '../studio/server.js'
 import { BUNBASE_VERSION, type BucketSeed } from '../types.js'
 import { startAgain } from './again.js'
+import { CONFIG_CHANGED_TEXT, configChanged, pendingMigrations, pendingMigrationsText, rememberConfig, watchForgotten } from './pending.js'
 import { accessToken, databasePassword, makeAccessToken } from './access.js'
 import { resolveDataDir, storagePlaces, usesS3, type CliOptions } from './options.js'
 import { createOwnSecret } from './own-secret.js'
@@ -373,8 +374,9 @@ export async function runProject(opts: CliOptions): Promise<void> {
     cdn: cdnFromEnv(),
     buckets: cfg.storage.buckets,
     vectorBuckets: cfg.storage.vector,
-    migrations: project.migrations,
-    seedSql: project.seedSql,
+    // `status` only looks: what it finds not run is said, not run
+    migrations: opts.command === 'status' ? [] : project.migrations,
+    seedSql: opts.command === 'status' ? undefined : project.seedSql,
     functions,
     deployFunctions: deployReceiver(functions, deployToken, () => accessToken(opts.dir)),
     remoteAccess: remoteAccess({
@@ -459,6 +461,9 @@ export async function runProject(opts: CliOptions): Promise<void> {
     for (const m of applied) console.log(`${m.version}  ${m.name ?? ''}`)
     const failed = backend.db.migrationFailure
     if (failed) console.log(`FAILED  ${failed.name}: ${failed.error}`)
+    const waiting = await pendingMigrations(opts.dir, applied)
+    if (waiting.length > 0) console.log(`  ⚠ ${pendingMigrationsText(waiting)}`)
+    if (live && configChanged(opts.dir)) console.log(`  ⚠ ${CONFIG_CHANGED_TEXT}`)
     await backend.close()
     return
   }
@@ -476,6 +481,8 @@ export async function runProject(opts: CliOptions): Promise<void> {
   })
   const server = await serve(backend, { port, host: opts.host })
   functions.watch(readSecrets)
+  rememberConfig(opts.dir)
+  watchForgotten(opts.dir, () => backend.db.listAppliedMigrations(), (text) => console.warn(`  ${text}`))
   applyApi = watchApiSettings(opts.dir, cfg.api, (api) => {
     backend.rest.setApi(api)
     studioOptions.dbSchemas = api.schemas

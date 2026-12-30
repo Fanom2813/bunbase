@@ -3,6 +3,7 @@ import { deriveApiKeys } from '../jwt.js'
 import type { DbEngine } from '../db/engine.js'
 import { attachNativeEngine, createNativeEngine, readRunningPostmaster } from '../node/native/engine.js'
 import { loadSupabaseProject } from '../node/project.js'
+import { CONFIG_CHANGED_TEXT, configChanged, pendingMigrations, pendingMigrationsText } from './pending.js'
 import { readServerLock, type ServerLock } from '../node/server-lock.js'
 import type { CliOptions } from './options.js'
 
@@ -182,6 +183,9 @@ export async function runViaServer(opts: CliOptions): Promise<boolean> {
     if (migrations.length === 0) console.log('no migrations applied')
     for (const m of migrations) console.log(`${m.version}  ${m.name ?? ''}`)
     if (failed) console.log(`FAILED  ${failed.name}: ${failed.error}`)
+    const waiting = await pendingMigrations(opts.dir, migrations)
+    if (waiting.length > 0) console.log(`  ⚠ ${pendingMigrationsText(waiting)}`)
+    if (configChanged(opts.dir)) console.log(`  ⚠ ${CONFIG_CHANGED_TEXT}`)
     return true
   }
 

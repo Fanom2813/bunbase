@@ -25,6 +25,8 @@ bunbase functions deploy
 - To compare, `db pull` and `db diff --linked` run the project's migrations in a throwaway WebAssembly database, where SQL cannot reach
   your computer. Read what was pulled before you run it with `bunbase start`. If a migration needs the native engine, `--engine native`
   uses that instead: only for a server you trust.
+- Files edited by hand while the project runs are not applied by themselves, as on Supabase. A migration nobody ran, and a
+  `config.toml` change nobody pushed, are said once in the server's output and by `bunbase status`.
 - `migration list` shows which migrations are here and which the project ran. `unlink` forgets the project.
 
 ## Settings
