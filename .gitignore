@@ -4,3 +4,4 @@ dist-bin/
 .bunbase/
 *.tmp.ts
 *.tmp.mts
+load-results/

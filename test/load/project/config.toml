@@ -1,0 +1,5 @@
+project_id = "load"
+
+[auth.rate_limit]
+sign_in_sign_ups = 1000000
+token_refresh = 1000000
