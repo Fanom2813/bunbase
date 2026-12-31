@@ -399,7 +399,7 @@ export function startManager(opts: ManagerOptions): RunningManager {
     }
     if (path === '/manager/logo.svg') return new Response(LOGO_SVG, { headers: { 'content-type': 'image/svg+xml', 'cache-control': 'max-age=86400' } })
     // (Studio's files are public, and the login page uses its stylesheet and fonts)
-    if (req.method === 'GET' && /^\/assets\/[\w.-]+\.(woff2|css)$/.test(path)) return studio(req, url)
+    if (req.method === 'GET' && /^\/assets\/(?:\w+\/)*[\w.-]+\.(woff2|css)$/.test(path)) return studio(req, url)
 
     const post = req.method === 'POST' && !path.startsWith('/api/')
     const form = new Map<string, string>()

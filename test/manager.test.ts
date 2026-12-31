@@ -187,6 +187,10 @@ describe('manager', () => {
       expect((await call('/api/platform/projects')).status).toBe(401)
       expect((await call('/new', { name: 'x' })).headers.get('location')).toBe('/login')
     }
+    // the login page's own look is there before the login, and nothing else of Studio
+    cookie = ''
+    for (const file of ['/assets/17/index-x.css', '/assets/x.woff2']) expect((await call(file)).headers.has('location')).toBe(false)
+    expect((await call('/assets/17/index-x.js')).headers.get('location')).toStartWith('/login')
     expect((await call('/setup', { password: 'another one', again: 'another one' })).headers.get('location')).toBe('/login')
     expect((await call('/login', { password: 'long enough', next: '//evil.test' })).headers.get('location')).toBe('/')
     const from = { 'x-forwarded-for': '1.1.1.1' }
