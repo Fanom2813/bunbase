@@ -68,12 +68,15 @@ async function startedManager(): Promise<string> {
 
 const OTHER = 'What answers at the address of the manager is an older Bunbase, or another program. Restart Bunbase (Server settings > Restart Bunbase), then try again.'
 
-async function tell(manager: string, what: string, body: unknown): Promise<Answer> {
+async function tell(address: string, what: string, body: unknown): Promise<Answer> {
+  // (localhost may be ::1 too, where somebody else could listen)
+  const manager = new URL(address)
+  if (manager.hostname === 'localhost') manager.hostname = '127.0.0.1'
   const secret = projectsHere()?.settings.secret ?? ''
   // another program, of another user too, may have the port of one that crashed: it must get neither the token nor the variables
   const nonce = randomBytes(32).toHex()
   const shown = await fetch(new URL(`/cli/proof?nonce=${nonce}`, manager), { redirect: 'manual' }).then((r) => r.json() as Promise<{ proof?: string }>, () => null).catch(() => null)
-  if (!secret || shown?.proof !== managerProof(secret, nonce)) throw new ConfigError(OTHER)
+  if (!secret || shown?.proof !== managerProof(secret, Number(manager.port), nonce)) throw new ConfigError(OTHER)
   const res = await fetch(new URL(`/cli/${what}`, manager), { method: 'POST', redirect: 'manual', headers: { authorization: `Bearer ${cliToken(secret)}`, 'content-type': 'application/json' }, body: JSON.stringify(body) })
   const answer = (await res.json().catch(() => null)) as (Answer & { message?: string }) | null
   if (res.ok && answer) return answer

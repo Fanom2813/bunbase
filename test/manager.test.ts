@@ -334,7 +334,7 @@ describe('manager', () => {
 
     expect((await cli('adopt', { folder }, 'wrong')).status).toBe(403)
     const nonce = 'a'.repeat(64)
-    expect(await (await fetch(`${manager.url}/cli/proof?nonce=${nonce}`)).json()).toEqual({ proof: managerProof(projects.settings.secret, nonce) })
+    expect(await (await fetch(`${manager.url}/cli/proof?nonce=${nonce}`)).json()).toEqual({ proof: managerProof(projects.settings.secret, manager.port, nonce) })
     // a server that still runs there keeps its data
     writeFileSync(join(old, 'server.json'), JSON.stringify({ pid: process.pid }))
     expect((await (await cli('adopt', { folder, id: 'Code' })).json()).message).toContain('runs already')
