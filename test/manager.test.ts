@@ -54,6 +54,15 @@ describe('Caddy', () => {
     expect(caddyConfig(config, []).config).toEqual(theirs)
   })
 
+  it('gives names of this computer HTTPS too when asked, for this computer only', () => {
+    const sites = [{ host: 'a.localhost', port: 3, localHttps: true }]
+    const { servers } = caddyConfig(null, sites).config.apps.http
+    expect([hosts(servers.bunbase), hosts(servers.bunbase_http)]).toEqual([['a.localhost'], ['a.localhost']])
+    expect(servers.bunbase.routes[0].match[0].remote_ip).toEqual({ ranges: ['127.0.0.0/8', '::1/128'] })
+    expect(servers.bunbase.routes[0]['@id']).not.toBe(servers.bunbase_http.routes[0]['@id'])
+    expect(caddyConfig(caddyConfig(null, sites).config, [{ host: 'a.localhost', port: 3 }]).config.apps.http.servers.bunbase).toBeUndefined()
+  })
+
   it('starts from an empty setup', () => {
     expect(hosts(caddyConfig(null, [{ host: 'shop.com', port: 1 }]).config.apps.http.servers.bunbase)).toEqual(['shop.com'])
   })
@@ -197,6 +206,16 @@ describe('manager', () => {
     projects.settings.managerDomain = undefined
     // a name that nginx does not know may end up here too
     expect((await call('/login', undefined, { host: 'other.example.com', 'x-forwarded-proto': 'http' })).status).toBe(403)
+  })
+
+  it('keeps a login on a .localhost name when HTTPS there is turned on or off', async () => {
+    const at = (proto: string) => call('/login', { password: 'long enough' }, { host: 'bunbase.localhost', 'x-forwarded-proto': proto, 'x-forwarded-for': '127.0.0.1' })
+    for (const proto of ['http', 'https']) expect((await at(proto)).headers.get('set-cookie')).not.toContain('Secure')
+    await call('/server/https', { on: '1' })
+    expect(projects.settings.localHttps).toBe(true)
+    await call('/server/https', { on: '' })
+    expect(projects.settings.localHttps).toBeUndefined()
+    expect(() => projects.refuseTaken('bunbase.localhost')).toThrow('address of this manager')
   })
 
   it('runs projects that know nothing of each other', { timeout: 120_000 }, async () => {

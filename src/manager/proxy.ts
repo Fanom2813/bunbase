@@ -15,6 +15,8 @@ import { isLocalName, ManagerError, stopProcess } from './projects.js'
 export interface Site {
   host: string
   port: number
+  /** a .localhost name that answers with HTTPS too; Caddy makes the certificate itself */
+  localHttps?: boolean
 }
 
 export interface ProxyStatus {
@@ -58,16 +60,17 @@ export function caddyConfig(current: Json, sites: Site[]): { config: Json; taken
   for (const secure of [true, false]) {
     const own = secure ? 'bunbase' : 'bunbase_http'
     const port = secure ? (http.https_port ?? 443) : (http.http_port ?? 80)
-    const mine = sites.filter((s) => isLocalName(s.host) !== secure && !others.has(s.host))
+    const mine = sites.filter((s) => (secure ? !isLocalName(s.host) || s.localHttps : isLocalName(s.host)) && !others.has(s.host))
     if (servers[own] && !mine.length && !servers[own].routes?.length) delete servers[own]
     if (!mine.length) continue
     const listening = Object.values(servers).find((s) => s.listen?.some((l: string) => l === `:${port}` || l.endsWith(`:${port}`)))
     const server = listening ?? (servers[own] = { listen: [`:${port}`] })
     server.routes = [
       ...mine.map(({ host, port }) => ({
-        '@id': ID + host,
+        // (a local name can be in both servers, and Caddy takes an id only once)
+        '@id': `${ID}${secure && isLocalName(host) ? 'https:' : ''}${host}`,
         // a .localhost name means this computer, so nobody else may use it by sending it as the Host
-        match: [{ host: [host], ...(secure ? {} : { remote_ip: { ranges: LOOPBACK } }) }],
+        match: [{ host: [host], ...(isLocalName(host) ? { remote_ip: { ranges: LOOPBACK } } : {}) }],
         // (a change of the setup would end every open WebSocket at once)
         handle: [{ handler: 'reverse_proxy', upstreams: [{ dial: `127.0.0.1:${port}` }], stream_close_delay: '5m' }],
         terminal: true,

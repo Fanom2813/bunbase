@@ -80,7 +80,8 @@ export function startManager(opts: ManagerOptions): RunningManager {
   const sign = (until: number) => createHmac('sha256', settings.secret).update(`session:${until}`).digest('hex')
   const session = (req: Request): Record<string, string> => {
     const until = Date.now() + SESSION_DAYS * 86_400_000
-    const secure = req.headers.get('x-forwarded-proto') === 'https' ? '; Secure' : ''
+    // (a .localhost name answers without HTTPS too, where a browser would neither send nor replace a Secure cookie)
+    const secure = req.headers.get('x-forwarded-proto') === 'https' && !isLocalName(new URL(req.url).hostname) ? '; Secure' : ''
     return { 'set-cookie': `${COOKIE}=${until}.${sign(until)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_DAYS * 86_400}${secure}` }
   }
   const cookie = (req: Request) => req.headers.get('cookie')?.match(new RegExp(`(?:^|;\\s*)${COOKIE}=([^;]+)`))?.[1]
@@ -115,10 +116,14 @@ export function startManager(opts: ManagerOptions): RunningManager {
 
   let port = opts.port
   /** (a paused project keeps its names: they answer 502, where another site of the proxy could answer instead) */
-  const sites = (): Site[] => [
-    ...(settings.managerDomain ? [{ host: settings.managerDomain, port }] : []),
-    ...projects.list().flatMap((p) => projects.hosts(p).map((h) => ({ host: h, port: p.port }))),
-  ]
+  const sites = (): Site[] => {
+    const own = projects.managerHost()
+    const all = [...(own ? [{ host: own, port }] : []), ...projects.list().flatMap((p) => projects.hosts(p).map((h) => ({ host: h, port: p.port })))]
+    return settings.localHttps ? all.map((s) => (isLocalName(s.host) ? { ...s, localHttps: true } : s)) : all
+  }
+  /** A name as the browser opens it. */
+  const link = (name: string): string => `${isLocalName(name) && !(settings.localHttps && proxy.status.kind === 'caddy') ? 'http' : 'https'}://${name}`
+  const links = (p: Project) => projects.hosts(p).map((name) => ({ host: name, url: link(name) }))
   const connect = async () => {
     const before = proxy.status.error
     const status = await proxy.sync(sites(), settings.nginxCerts ?? [])
@@ -145,7 +150,7 @@ export function startManager(opts: ManagerOptions): RunningManager {
 
   // ── pages ────────────────────────────────────────────────────────────
 
-  const view = (p: Project): ProjectView => ({ ...p, ...projects.state(p.ref), url: projects.apiUrl(p), hosts: projects.hosts(p) })
+  const view = (p: Project): ProjectView => ({ ...p, ...projects.state(p.ref), url: projects.apiUrl(p), hosts: links(p) })
   const states = () => JSON.stringify(projects.list().map((p) => [p.ref, projects.state(p.ref).state]))
   const html = (body: string, status = 200): Response => new Response(body, { status, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } })
 
@@ -156,11 +161,12 @@ export function startManager(opts: ManagerOptions): RunningManager {
       notices.delete(key)
       return n
     }
-    if (url.pathname === '/') return html(projectsPage(projects.list().map(view), states(), css, notice()))
+    if (url.pathname === '/') return html(projectsPage(projects.list().map(view), states(), css, notice(), proxy.status))
     if (url.pathname === '/new') return html(newPage(css, '', undefined, projects.engines()))
     if (url.pathname === '/server') {
       await connect()
-      return html(serverPage(settings, proxy.status, css, notice(), opts.program && { version: opts.program.version, installed: await opts.program.installed() }))
+      const own = projects.managerHost()
+      return html(serverPage(settings, own && !proxy.status.taken.includes(own) ? link(own) : undefined, proxy.status, css, notice(), opts.program && { version: opts.program.version, installed: await opts.program.installed() }))
     }
     if (url.pathname === '/manager/states') return new Response(states(), { headers: { 'cache-control': 'no-store' } })
     const p = projects.get(/^\/projects\/([^/]+)$/.exec(url.pathname)?.[1] ?? '')
@@ -219,6 +225,12 @@ export function startManager(opts: ManagerOptions): RunningManager {
     if (path === '/server/caddy') {
       await proxy.startCaddy()
       settings.ownCaddy = true
+      projects.save()
+      await connect()
+      return { to: '/server' }
+    }
+    if (path === '/server/https') {
+      settings.localHttps = field('on') === '1' || undefined
       projects.save()
       await connect()
       return { to: '/server' }
@@ -283,7 +295,7 @@ export function startManager(opts: ManagerOptions): RunningManager {
       url: projects.apiUrl(p),
       domain: p.domain ?? '',
       siteUrl: p.siteUrl ?? '',
-      hosts: automatic || p.domain ? projects.hosts(p).map((host) => ({ host, url: `${isLocalName(host) ? 'http' : 'https'}://${host}` })) : [],
+      hosts: automatic || p.domain ? links(p) : [],
       hint: !automatic
         ? 'For a name of its own it needs Caddy or nginx in front, which is not connected yet.'
         : inUse.length

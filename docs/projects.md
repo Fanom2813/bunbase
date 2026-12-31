@@ -40,7 +40,10 @@ The manager finds a web server on the same machine and adds each project to it. 
   then *Check HTTPS*.
 - Set the base domain in *Server settings*: with `example.com`, the project `shop` answers at `https://shop.example.com`.
   Point `*.example.com` at the server first. A project can also have its own domain, in its settings.
-- On your computer the base is `localhost`: `http://shop.localhost` works once Caddy or nginx runs. Without either, a project answers at its own port.
+- On your computer the base is `localhost`: `http://shop.localhost` works once Caddy or nginx runs, and the manager is at
+  `http://bunbase.localhost`. Without either, a project answers at its own port.
+  - These names open in browsers on that computer only (Chrome and Firefox know them on every system). In code and other tools, use the address with the port.
+  - HTTPS is optional and needs Caddy: *Server settings* > *Turn on HTTPS*, then `caddy trust` once in a terminal. `http://` goes on working.
 
 ## On a server
 

@@ -5,7 +5,7 @@
 import { LOGO_SVG } from '../studio/logo.js'
 import { THEME_SCRIPT } from '../studio/theme.js'
 import type { ProxyStatus } from './proxy.js'
-import type { Project, State } from './projects.js'
+import { isLocalName, type Project, type State } from './projects.js'
 
 /** Text made safe for HTML. */
 const esc = (s: unknown): string => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
@@ -14,7 +14,8 @@ export interface ProjectView extends Project {
   state: State
   error?: string
   url: string
-  hosts: string[]
+  /** its names, and each as the browser opens it */
+  hosts: { host: string; url: string }[]
 }
 
 /** What the page says at the top after a form was sent. */
@@ -126,10 +127,12 @@ const actions = (p: ProjectView): string => {
   return `<div class="row">${shown[p.state]}</div>`
 }
 
-export function projectsPage(projects: ProjectView[], states: string, css?: string, notice?: Notice): string {
+export function projectsPage(projects: ProjectView[], states: string, css?: string, notice?: Notice, proxy?: ProxyStatus): string {
+  // its name, once something in front answers to it
+  const address = (p: ProjectView) => (proxy?.automatic && p.hosts.find((h) => !proxy.taken.includes(h.host))?.url) || p.url
   const card = (p: ProjectView) => `<li class="project">
 <h2>${p.state === 'running' ? `<a href="/project/${p.ref}">${esc(p.name)}</a>` : esc(p.name)}</h2><a class="quiet" href="${settingsPath(p)}" aria-label="Settings of ${esc(p.name)}">Settings</a>
-<p class="address">${esc(p.url)}</p><div class="foot"><span class="state ${p.state}">${STATES[p.state]}</span>${actions(p)}</div></li>`
+<p class="address">${esc(address(p))}</p><div class="foot"><span class="state ${p.state}">${STATES[p.state]}</span>${actions(p)}</div></li>`
   const list = projects.length
     ? `<ul class="projects">${projects.map(card).join('')}</ul>`
     : `<div class="empty">${LOGO_SVG}<h2>Create your first project</h2><p>Each project gets its own PostgreSQL database, users, files and API keys.</p><a class="btn go" href="/new">New project</a></div>`
@@ -157,9 +160,8 @@ const between = (what: string, control: string): string => `<div class="between"
 /** For a project that does not run. While it does, its settings are in Studio. */
 export function projectPage(p: ProjectView, proxy: ProxyStatus, states: string, css?: string, notice?: Notice): string {
   const at = `/projects/${p.ref}`
-  const taken = p.hosts.filter((h) => proxy.taken.includes(h))
-  const addresses = p.hosts.map((h) => {
-    const url = `${h.endsWith('.localhost') ? 'http' : 'https'}://${h}`
+  const taken = p.hosts.map((h) => h.host).filter((h) => proxy.taken.includes(h))
+  const addresses = p.hosts.map(({ host: h, url }) => {
     return between(
       `<a href="${esc(url)}/health" target="_blank" rel="noreferrer">${esc(url)}</a>`,
       `<form method="post" action="${at}/check"><input type="hidden" name="host" value="${esc(h)}"><button class="btn" data-busy="Checking…">${h.endsWith('.localhost') ? 'Check' : 'Check HTTPS'}</button></form>`
@@ -214,9 +216,11 @@ export function restartPage(css?: string): string {
   )
 }
 
-export function serverPage(s: { baseDomain: string; managerDomain?: string }, proxy: ProxyStatus, css?: string, notice?: Notice, program?: { version: string; installed?: string }): string {
+/** @param own the manager's own name in front, as the browser opens it */
+export function serverPage(s: { baseDomain: string; managerDomain?: string; localHttps?: boolean }, own: string | undefined, proxy: ProxyStatus, css?: string, notice?: Notice, program?: { version: string; installed?: string }): string {
   const name = proxy.kind === 'caddy' ? 'Caddy' : 'nginx'
   const look = `<form method="post" action="/server/proxy"><button class="btn" data-busy="Looking…">Look again</button></form>`
+  const local = isLocalName(s.baseDomain)
   const status = proxy.error
     ? [between(`<span class="state failed">${name} is not connected</span>`, look), `<p style="white-space:pre-wrap">${esc(proxy.error)}</p>`]
     : proxy.automatic
@@ -227,13 +231,24 @@ export function serverPage(s: { baseDomain: string; managerDomain?: string }, pr
             `<p>To let Bunbase add projects to it, run this once on the server. It installs a small program, owned by root, that can only write Bunbase's own nginx file and reload nginx.</p><pre>${esc(proxy.setup)}</pre>`,
           ]
         : proxy.canStart
-          ? [between('<span class="state">Caddy is installed, but not running</span>', look), between('Bunbase can run it for you. It stops when Bunbase stops.', '<form method="post" action="/server/caddy"><button class="btn go" data-busy="Starting…">Start Caddy</button></form>')]
+          ? [between('<span class="state">Caddy is installed, but not running</span>', look), between(`Bunbase can run it for you. It stops when Bunbase stops.${local ? ' Projects then have names without a port, like <code>http://shop.localhost</code>.' : ''}`, '<form method="post" action="/server/caddy"><button class="btn go" data-busy="Starting…">Start Caddy</button></form>')]
           : [between('<span class="state">No Caddy or nginx is running here</span>', look), '<p>Projects work at their ports. For domains and HTTPS, install Caddy: Bunbase finds it by itself.</p>']
+  const names = [
+    own ? `<p>This page: <a href="${esc(own)}">${esc(own)}</a>. Each project: <code>${s.localHttps && proxy.kind === 'caddy' ? 'https' : 'http'}://&lt;project&gt;.${esc(s.baseDomain)}</code></p>` : '',
+    proxy.kind !== 'caddy'
+      ? '<p class="hint">HTTPS on these names needs Caddy.</p>'
+      : between(
+          s.localHttps ? '<span class="state running">HTTPS is on. http:// goes on working too.</span>' : '<span class="state">HTTPS is off. Most apps do not need it on this computer.</span>',
+          `<form method="post" action="/server/https"><input type="hidden" name="on" value="${s.localHttps ? '' : '1'}"><button class="btn" data-busy="Saving…">Turn ${s.localHttps ? 'off' : 'on'} HTTPS</button></form>`
+        ),
+    s.localHttps && proxy.kind === 'caddy' ? '<p>The browser warns until this computer trusts Caddy\'s certificates. Run this once in a terminal; it asks for your password.</p><pre>caddy trust</pre>' : '',
+  ]
   const input = (id: string, value: unknown, more: string) => `<input id="${id}" name="${id}" value="${esc(value)}" ${more} autocapitalize="none" spellcheck="false">`
   return frame(
     'Server settings',
     `<h1 style="margin-bottom:32px">Server settings</h1>${note(notice)}
 ${section('Web server in front', 'Gives projects their domains and HTTPS.', `<div class="panel">${parts(...status)}</div>`)}
+${proxy.automatic && !proxy.error && local ? section('Names on this computer', 'They work in browsers on this computer only. Other programs may not know them: the address with the port always works.', `<div class="panel">${parts(...names)}</div>`) : ''}
 ${section(
   'Domains',
   'Saving restarts the projects whose address changes.',

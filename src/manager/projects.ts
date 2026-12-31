@@ -38,6 +38,8 @@ export interface Settings {
   baseDomain: string
   /** the manager's own address behind the proxy */
   managerDomain?: string
+  /** names under .localhost answer with HTTPS too, with a certificate of Caddy's own */
+  localHttps?: boolean
   /** the manager runs Caddy itself */
   ownCaddy?: boolean
   /** hosts whose certificate nginx has been seen to accept */
@@ -143,6 +145,11 @@ export class Projects {
     return [...new Set([p.domain, `${p.ref}.${this.settings.baseDomain}`].filter((h) => h !== undefined))]
   }
 
+  /** The manager's own name in front: its domain, or one for this computer while projects have such names too. */
+  managerHost(): string | undefined {
+    return this.settings.managerDomain ?? (isLocalName(this.settings.baseDomain) ? 'bunbase.localhost' : undefined)
+  }
+
   /** Its public name, when it has one that others can reach. */
   publicHost(p: Project): string | undefined {
     return this.hosts(p).find((h) => !isLocalName(h))
@@ -163,7 +170,7 @@ export class Projects {
   refuseTaken(host: string, except?: string): void {
     const owner = this.settings.projects.find((p) => p.ref !== except && this.hosts(p).includes(host))
     if (owner) throw new ManagerError(`${host} already belongs to the project ${owner.name}.`)
-    if (host === this.settings.managerDomain && except !== '') throw new ManagerError(`${host} is the address of this manager.`)
+    if (host === this.managerHost() && except !== '') throw new ManagerError(`${host} is the address of this manager.`)
   }
 
   /** The engines this computer can run, the best first: what the New project page offers. */
