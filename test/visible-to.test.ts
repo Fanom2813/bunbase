@@ -10,7 +10,7 @@ const anon = { ctx: { role: 'anon', claims: { role: 'anon' } }, n: -1 }
 
 const seen = async (name: string, key: Record<string, unknown>, users: { ctx: { role: string; claims: any }; n: number }[]) => {
   const yes: number[] = []
-  await backend.db.visibleTo({ schema: 'public', name, key }, users, async (us) => void yes.push(...us.map((u) => u.n)), 4)
+  await backend.db.visibleTo([{ schema: 'public', name, key, users }], async (_, us) => void yes.push(...us.map((u) => u.n)), 4)
   return yes.sort((a, b) => a - b)
 }
 
@@ -72,4 +72,30 @@ it('asks once per role when the policies are plainly true, until one is not', as
   expect(await seen('open', { id: 1, part: 'x' }, [...everyone, anon])).toEqual([5])
   await backend.db.exec(`drop policy only5 on open; revoke select on open from authenticated`)
   expect(await seen('open', { id: 1, part: 'x' }, everyone)).toEqual([])
+})
+
+it('answers for many rows at once, each on its own and in their order', async () => {
+  await backend.db.exec(`grant select on open to authenticated`)
+  const rows = [
+    { name: 'own', key: { id: 'a' }, users: everyone },
+    { name: 'gone', key: { id: 1 }, users: everyone }, // dropped since: nobody, and the others still get theirs
+    { name: 'open', key: { id: 1, part: 'x' }, users: [...everyone, anon] },
+    { name: 'docs', key: { id: 2 }, users: everyone.slice(0, 120) },
+    { name: 'fussy', key: { id: 1 }, users: [user(3), user(4)] },
+    { name: 'own', key: { id: `it's; $1 \\` }, users: [user(150)] },
+    { name: 'docs', key: { id: 1 }, users: [] },
+  ].map((r) => ({ schema: 'public', ...r }))
+  const got = rows.map((): number[] => [])
+  const order: number[] = []
+  let busy = false
+  await backend.db.visibleTo(rows, async (i, us) => {
+    expect(busy).toBe(false) // one batch at a time
+    busy = true
+    await new Promise((r) => setTimeout(r, 2))
+    busy = false
+    order.push(i)
+    got[i].push(...us.map((u) => u.n))
+  }, 4)
+  expect(order).toEqual([...order].sort((a, b) => a - b))
+  expect(got.map((g) => g.sort((a, b) => a - b))).toEqual([[7], [], all, all.slice(0, 120).filter((n) => n % 2 === 1), [4], [150], []])
 })

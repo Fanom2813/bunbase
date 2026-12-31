@@ -288,8 +288,32 @@ function parseExact(json: string): unknown {
   return JSON.parse(json, exact)
 }
 
-/** Users per {@link VISIBLE_TO_SQL} call, so that one change doesn't hold a connection for long. */
+/** Users per trip of {@link Database.visibleTo}, so that none holds a connection for long. */
 const VISIBLE_BATCH = 100
+
+/**
+ * {@link VISIBLE_TO_SQL} for several rows: `$1` their reads, `$2` their tables, then for each
+ * user the place of the row in those, the role and the claims. `open`: every policy is plainly `true`.
+ */
+const VISIBLE_ROWS_SQL = `
+select not exists (
+    select from pg_policy where polrelid = to_regclass(($2::text[])[n]) and polcmd in ('r', '*')
+      and pg_get_expr(polqual, polrelid) is distinct from 'true'
+  ) as open,
+  bunbase.visible_to(($1::text[])[n], roles, claims) as v
+from (
+  select n, array_agg(role order by k) as roles, array_agg(claims order by k) as claims
+  from (select n::int, role, claims, k from unnest($3::text[], $4::text[], $5::text[]) with ordinality u(n, role, claims, k)) u
+  group by n
+) r order by n`
+
+/** A row, by its primary key, and the users who ask to see it. */
+export interface RowCheck<U> {
+  schema: string
+  name: string
+  key: Record<string, unknown>
+  users: U[]
+}
 
 /** What a read gave: JSON text as Postgres wrote it, never parsed here. */
 export interface JsonResult {
@@ -499,60 +523,109 @@ export class Database {
   }
 
   /**
-   * Find out which users row-level security lets see one row, many at a time.
+   * Find out which users row-level security lets see each of some rows. One trip asks
+   * about many rows and users at once.
    *
-   * @param key the row's primary key
-   * @param reached called with those who can, a batch at a time; the next batch waits for it
-   * @param parallel batches to run at once
+   * @param reached called with those who can see `rows[i]`, a batch at a time and in the
+   *   order of `rows`; the batches after it wait for it
+   * @param parallel trips to have under way at once
    */
-  async visibleTo<U extends { ctx: RequestContext }>(
-    table: { schema: string; name: string; key: Record<string, unknown> },
-    users: U[],
-    reached: (users: U[]) => Promise<void>,
-    parallel: number
-  ): Promise<void> {
-    const relation = `${quoteIdent(table.schema)}.${quoteIdent(table.name)}`
-    const where = Object.keys(table.key).map((c, i) => `${quoteIdent(c)} = $${i + 1}`)
-    const sql = `select true from ${relation} where ${where.join(' and ')} limit 1`
-    const values = Object.values(table.key)
-    const q = this.oneTripReads ? withLiterals(sql, values) : null
-    const ask = (list: U[]): unknown[] => [q, list.map((u) => u.ctx.role), list.map((u) => contextSql(u.ctx)[1])]
-    let rest = users
+  async visibleTo<U extends { ctx: RequestContext }>(rows: RowCheck<U>[], reached: (i: number, users: U[]) => Promise<void>, parallel: number): Promise<void> {
+    const reads = rows.map(({ schema, name, key }) => {
+      const relation = `${quoteIdent(schema)}.${quoteIdent(name)}`
+      const where = Object.keys(key).map((c, i) => `${quoteIdent(c)} = $${i + 1}`)
+      const sql = `select true from ${relation} where ${where.join(' and ')} limit 1`
+      const values = Object.values(key)
+      return { relation, sql, values, q: this.oneTripReads ? withLiterals(sql, values) : null }
+    })
+    type Pair = { i: number; user: U }
 
-    if (q !== null) {
-      // Policies that are all plainly `true` treat everyone in a role alike: ask once
-      // per role. Read from the catalog each time, so a changed policy counts at once.
-      const roles = [...new Map(users.map((u) => [u.ctx.role, u])).values()]
-      if (roles.length < users.length) {
-        const res = await this.engine.query<{ v: string | null }>(
-          `select case when not exists (
-             select from pg_policy where polrelid = $4::regclass and polcmd in ('r', '*')
-               and pg_get_expr(polqual, polrelid) is distinct from 'true'
-           ) then bunbase.visible_to($1, $2, $3) end as v`,
-          [...ask(roles), relation]
-        )
-        const seen = res.rows[0].v
-        if (seen !== null) {
-          const byRole = new Map(roles.map((u, i) => [u.ctx.role, seen[i] === '1']))
-          await reached(users.filter((u) => byRole.get(u.ctx.role)))
-          return
+    /** Which of the pairs may, and the rows whose policies are all plainly `true`. */
+    const ask = async (pairs: Pair[]): Promise<{ yes: Set<Pair>; open: Set<number> }> => {
+      const yes = new Set<Pair>()
+      const open = new Set<number>()
+      const perRow = Map.groupBy(pairs, (p) => p.i)
+      const at = [...perRow.keys()]
+      try {
+        if (reads[at[0]].q === null) {
+          for (const p of pairs) if ((await this.queryAs(p.user.ctx, reads[p.i].sql, reads[p.i].values).catch(() => null))?.rows.length) yes.add(p)
+          return { yes, open }
         }
+        const place = new Map(at.map((i, n) => [i, n + 1]))
+        const res = await this.engine.query<{ open: boolean; v: string }>(VISIBLE_ROWS_SQL, [
+          at.map((i) => reads[i].q),
+          at.map((i) => reads[i].relation),
+          pairs.map((p) => String(place.get(p.i))),
+          pairs.map((p) => p.user.ctx.role),
+          pairs.map((p) => contextSql(p.user.ctx)[1]),
+        ])
+        at.forEach((i, n) => {
+          if (res.rows[n].open) open.add(i)
+          perRow.get(i)!.forEach((p, k) => res.rows[n].v[k] === '1' && yes.add(p))
+        })
+      } catch (e) {
+        // one row must not cost the others their answer
+        if (at.length === 1) console.warn(`realtime: change event dropped: ${(e as Error)?.message ?? e}`)
+        else
+          for (const one of perRow.values()) {
+            const answer = await ask(one)
+            for (const p of answer.yes) yes.add(p)
+            for (const i of answer.open) open.add(i)
+          }
       }
+      return { yes, open }
     }
 
-    const size = q === null ? 1 : VISIBLE_BATCH
+    // First one user of each role. Policies that are all plainly `true` treat everyone in a
+    // role alike, so then that is all. Read from the catalog each time, so a changed policy
+    // counts at once.
+    const firsts = rows.map(({ users }, i) => (reads[i].q === null ? [] : [...new Map(users.map((u) => [u.ctx.role, u])).values()].map((user) => ({ i, user }))))
+    const started = firsts.flat()
+    const known = started.length > 0 ? await ask(started) : { yes: new Set<Pair>(), open: new Set<number>() }
+
+    // Then the others, in trips that may be about several rows.
+    const trips: Pair[][] = []
+    let filling: Pair[] | undefined
+    const answered = rows.map(({ users }, i) => {
+      const may = firsts[i].filter((p) => known.yes.has(p)).map((p) => p.user)
+      if (known.open.has(i)) {
+        const roles = new Set(may.map((u) => u.ctx.role))
+        return users.filter((u) => roles.has(u.ctx.role))
+      }
+      const asked = new Set(firsts[i].map((p) => p.user))
+      for (const user of users) {
+        if (asked.has(user)) continue
+        if (reads[i].q === null) trips.push([{ i, user }])
+        else if (filling && filling.length < VISIBLE_BATCH) filling.push({ i, user })
+        else trips.push((filling = [{ i, user }]))
+      }
+      if (reads[i].q === null) filling = undefined // trips stay in the order of the rows
+      return may
+    })
+
+    let next = 0
+    const tellUpTo = async (i: number): Promise<void> => {
+      for (; next <= i; next++) if (answered[next].length > 0) await reached(next, answered[next])
+    }
+    let taken = 0
+    let told: Promise<void> = Promise.resolve()
     const work = async (): Promise<void> => {
-      while (rest.length > 0) {
-        const batch = rest.slice(0, size)
-        rest = rest.slice(size)
-        const seen =
-          q === null
-            ? await this.queryAs(batch[0].ctx, sql, values).then((r) => (r.rows.length > 0 ? '1' : '0'), () => '0')
-            : (await this.engine.query<{ v: string }>(`select bunbase.visible_to($1, $2, $3) as v`, ask(batch))).rows[0].v
-        await reached(batch.filter((_, i) => seen[i] === '1'))
+      while (taken < trips.length) {
+        const pairs = trips[taken++]
+        const before = told
+        const asked = ask(pairs)
+        await (told = (async () => {
+          const [{ yes }] = await Promise.all([asked, before])
+          for (const [i, list] of Map.groupBy(pairs, (p) => p.i)) {
+            await tellUpTo(i)
+            const users = list.filter((p) => yes.has(p)).map((p) => p.user)
+            if (users.length > 0) await reached(i, users)
+          }
+        })())
       }
     }
-    await Promise.all(Array.from({ length: Math.min(parallel, Math.ceil(users.length / size)) }, work))
+    await Promise.all(Array.from({ length: Math.min(parallel, trips.length) }, work))
+    await tellUpTo(rows.length - 1)
   }
 
   /** Run one statement as the request's user: {@link withContext} in a single trip where possible. */

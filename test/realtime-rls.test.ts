@@ -91,6 +91,34 @@ describe('realtime RLS filtering', () => {
     await alice.auth.signOut()
   })
 
+  it('a burst of changes reaches those who may see them, all of it and in order', async () => {
+    const people = await Promise.all(['c', 'd'].map(async (n) => {
+      const c = mkClient()
+      const { data } = await c.auth.signUp({ email: `${n}-${Date.now()}@x.com`, password: 'password123' })
+      const got: string[] = []
+      const ch = c.channel(`burst-${n}`)
+      ch.on('postgres_changes', { event: '*', schema: 'public', table: 'notes' }, (p: any) => got.push(`${p.eventType} ${p.new.content ?? p.old.id}`))
+      await subscribed(ch)
+      return { id: data.user!.id, got }
+    }))
+    const want: string[][] = [[], []]
+    const kept = '00000000-0000-4000-8000-00000000000'
+    for (let n = 0; n < 240; n++) {
+      const k = n % 2
+      await backend.db.query(`insert into notes (owner, content) values ($1, $2)`, [people[k].id, `n${n}`])
+      want[k].push(`INSERT n${n}`)
+      if (n % 60 === 0) {
+        // told to everyone, by its key alone, and not before the changes ahead of it
+        const id = kept + n / 60
+        await backend.db.query(`insert into notes (id, content) values ($1, 'nobody')`, [id])
+        await backend.db.query(`delete from notes where id = $1`, [id])
+        for (const w of want) w.push(`DELETE ${id}`)
+      }
+    }
+    for (let i = 0; i < 100 && people.some((p, k) => p.got.length < want[k].length); i++) await new Promise((r) => setTimeout(r, 50))
+    expect(people.map((p) => p.got)).toEqual(want)
+  }, 20_000)
+
   it('DELETE on an RLS table does not leak old_record columns to other subscribers', async () => {
     const alice = mkClient()
     const bob = mkClient()

@@ -41,8 +41,12 @@ export interface RealtimeHub {
   listeners(room: string): number
 }
 
-/** Batches of permission checks one change event may run at once: below the pool size, so requests still get connections. */
+/** Trips for permission checks under way at once: below the pool size, so requests still get connections. */
 const CDC_CHECKS = 4
+
+/** Changes checked together, and how many permission checks they may need before no more are added. */
+const CDC_BATCH = 100
+const CDC_BATCH_CHECKS = 1000
 
 /** Subscribers a change goes to before requests that are waiting get a turn. */
 const SEND_BATCH = 100
@@ -177,6 +181,16 @@ function audienceKey(ctx: RequestContext): string {
 
 type Meta = Record<string, unknown>
 
+/** One change, worked out up to the permission checks. */
+interface Delivery {
+  schema: string
+  name: string
+  key: Meta
+  /** who gets it, and who does if row-level security lets them see the row */
+  free: Audience[]
+  users: Audience[]
+}
+
 /** A broadcast from outside a socket: HTTP, SQL, or the program Bunbase is part of. */
 export interface Broadcast {
   topic: string
@@ -214,8 +228,9 @@ export class RealtimeEngine {
   /** `schema.table`, either of them `*` → who listens */
   private subscriptions = new Map<string, Set<Subscription>>()
   private stopCdc: (() => void) | null = null
-  /** the change event being delivered, and behind it the ones still waiting */
-  private cdcTail: Promise<void> = Promise.resolve()
+  /** changes that nobody has been told of yet */
+  private changes: CdcEvent[] = []
+  private delivering = false
   private stopDbBroadcast: (() => void) | null = null
   /** patterns that took too long to try, or broke */
   private badPatterns = new Set<string>()
@@ -922,17 +937,64 @@ export class RealtimeEngine {
   // ── postgres_changes ──────────────────────────────────────────────────
 
   /**
-   * Deliver change events one after another. Permission checks run on several
-   * connections, so without this a later change could overtake an earlier one.
+   * Changes are told in the order they came. Those that come while others are being checked
+   * are checked together next: a trip each would, on a busy server, wait each time for a
+   * connection, and fall ever further behind.
    */
   private queueCdc(event: CdcEvent): void {
     if (this.subscriptions.size === 0) return
-    this.cdcTail = this.cdcTail
-      .then(() => this.dispatchCdc(event))
-      .catch((e) => console.warn(`realtime: change event dropped: ${(e as Error)?.message ?? e}`))
+    this.changes.push(event)
+    if (!this.delivering) void this.deliverChanges()
   }
 
-  private async dispatchCdc(event: CdcEvent): Promise<void> {
+  private async deliverChanges(): Promise<void> {
+    this.delivering = true
+    const dropped = (e: unknown): void => console.warn(`realtime: change event dropped: ${(e as Error)?.message ?? e}`)
+    while (this.changes.length > 0) {
+      const batch: Delivery[] = []
+      for (let taken = 0, checks = 0; taken < CDC_BATCH && checks < CDC_BATCH_CHECKS && this.changes.length > 0; taken++) {
+        const delivery = await this.prepare(this.changes.shift()!).catch(dropped)
+        if (!delivery) continue
+        batch.push(delivery)
+        checks += delivery.users.length
+      }
+      await this.tell(batch).catch(dropped)
+    }
+    this.delivering = false
+  }
+
+  private async tell(batch: Delivery[]): Promise<void> {
+    let sent = 0
+    const send = async (groups: Audience[]): Promise<void> => {
+      for (const group of groups) {
+        for (const f of group.frames) this.sendFrame(f.conn, changeFrame(f.conn.wire, f.topic, f.ids, f.data()))
+        sent += group.frames.length
+        if (sent >= SEND_BATCH) {
+          sent = 0
+          await new Promise((r) => setImmediate(r))
+        }
+      }
+    }
+    // a change that needs no check still waits for those before it
+    let next = 0
+    const sendFreeUpTo = async (i: number): Promise<void> => {
+      while (next <= i) await send(batch[next++].free)
+    }
+    if (batch.some((d) => d.users.length > 0)) {
+      await this.db.visibleTo(
+        batch,
+        async (i, users) => {
+          await sendFreeUpTo(i)
+          await send(users)
+        },
+        CDC_CHECKS
+      )
+    }
+    await sendFreeUpTo(batch.length - 1)
+  }
+
+  /** Who may be told of a change. */
+  private async prepare(event: CdcEvent): Promise<Delivery | undefined> {
     const subs: Subscription[] = []
     for (const key of [`${event.schema}.${event.table}`, `${event.schema}.*`, `*.${event.table}`, '*.*']) {
       for (const s of this.subscriptions.get(key) ?? []) if (s.binding.event === '*' || s.binding.event === event.type) subs.push(s)
@@ -1025,21 +1087,7 @@ export class RealtimeEngine {
       group.frames.push(frame)
     }
 
-    let sent = 0
-    const deliver = async (groups: Audience[]): Promise<void> => {
-      for (const group of groups) {
-        for (const f of group.frames) this.sendFrame(f.conn, changeFrame(f.conn.wire, f.topic, f.ids, f.data()))
-        sent += group.frames.length
-        if (sent >= SEND_BATCH) {
-          sent = 0
-          await new Promise((r) => setImmediate(r))
-        }
-      }
-    }
-    await deliver([...allowed, toldNothing])
-    if (toCheck.length > 0) {
-      await this.db.visibleTo({ schema: event.schema, name: event.table, key: pick(record, pk) }, toCheck, deliver, CDC_CHECKS)
-    }
+    return { schema: event.schema, name: event.table, key: pick(record, pk), free: [...allowed, toldNothing], users: toCheck }
   }
 
   private changeData(event: CdcEvent, columns: unknown[], record: Meta, oldRecord: Meta, errors: string[] | null): string {

@@ -54,5 +54,6 @@ v0.2.1, Linux x64 binary, 2026-12-31, on a rented server with 4 shared CPU cores
 - `changing`: bursts and quiet spells were handled well for 11 minutes (3,248 per second in a burst, 57 ms on average). Then the host took 50 to 60%
   of the CPU: 800 to 1,150 per second, 400 to 800 ms on average, the slowest upload 15.8 s.
 - Memory: 50 MB at the start, 90 to 110 MB in normal traffic, 325 MB at most, 75 MB three minutes after the end. PostgreSQL: 45 to 55 MB.
-- Known weak spot: live updates on a table with row level security are checked and sent one after another. With about 300 new rows per second they fell behind:
-  in the `live` plan on v0.2.3 half of them came more than 3 to 7 seconds late, 11 at most (three runs). All arrived: 3,486, 4,407 and 4,331.
+- Live updates on a table with row level security fell behind at about 300 new rows per second, as each change was checked in a trip of its own. In the `live`
+  plan, on the same server: 3 to 7.5 seconds late in the middle and 11 at most up to v0.2.3, 0.1 to 0.5 seconds and 1.2 at most since v0.2.4, which checks
+  the waiting changes together. All arrived in every run.
