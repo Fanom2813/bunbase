@@ -1,6 +1,8 @@
 import { createHmac } from 'node:crypto'
 import { describe, expect, it } from 'bun:test'
-import { deriveApiKeys, signJwt, verifyJwt } from '../src/jwt.js'
+import { generateSigningKey, signingKeys } from '../src/auth/signing.js'
+import { verifyToken } from '../src/auth/gotrue/jwt.js'
+import { checkTokenOnce, deriveApiKeys, signJwt, signToken, useSigningKeys, verifyJwt } from '../src/jwt.js'
 import { DEFAULT_JWT_SECRET } from '../src/types.js'
 
 const SECRET = 'test-secret-at-least-32-characters-long!!'
@@ -103,5 +105,27 @@ it('checks the expiry of a token it has already accepted, each time', async () =
     expect(await verifyJwt(token, SECRET)).toBeNull()
   } finally {
     Date.now = realNow
+  }
+})
+
+it('forgets the tokens it accepted when the signing keys change, and never mixes key sets', async () => {
+  const secret = 'signing-keys-secret-at-least-32-characters'
+  try {
+    await useSigningKeys(secret, [await generateSigningKey()])
+    const c = { secret, keys: signingKeys(secret) }
+    const now = new Date()
+    const token = await signToken(c, { sub: 'u1', exp: Math.floor(now.getTime() / 1000) + 60 })
+    for (let i = 0; i < 2; i++) expect(await verifyToken(c, token, now)).toMatchObject({ claims: { sub: 'u1' } })
+    // remembered, and its times still count
+    expect(await verifyToken(c, token, new Date(now.getTime() + 61_000))).toEqual({ fault: 'token has invalid claims: token is expired' })
+    // the last character of a signature may carry unused bits: change one in the middle
+    const at = token.length - 20
+    expect(await verifyToken(c, token.slice(0, at) + (token[at] === 'A' ? 'B' : 'A') + token.slice(at + 1), now)).toHaveProperty('fault')
+    // someone else's keys under the same secret don't get this project's answers
+    expect(await checkTokenOnce({ secret, keys: [await generateSigningKey()] }, token)).toHaveProperty('fault')
+    await useSigningKeys(secret, [await generateSigningKey()])
+    expect(await verifyToken({ secret, keys: signingKeys(secret) }, token, now)).toHaveProperty('fault')
+  } finally {
+    await useSigningKeys(secret)
   }
 })

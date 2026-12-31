@@ -105,16 +105,26 @@ export async function verifyJwt(token: string, secret: string): Promise<JwtClaim
 
 /** The claims (read-only) of a token whose signature is good, even if it has expired. */
 export async function signedClaims(token: string, secret: string): Promise<JwtClaims | null> {
-  let known = verified.get(secret)
+  const r = await checkTokenOnce({ secret, keys: signingKeys(secret) }, token)
+  return 'fault' in r ? null : r.claims
+}
+
+/** {@link checkToken}, which remembers the good tokens of the project's registered keys. Their claims are read-only. */
+export async function checkTokenOnce(c: TokenKeys, token: string): Promise<{ claims: JwtClaims } | { fault: string }> {
+  const own = signingKeys(c.secret)
+  if (c.keys !== own && (c.keys.length > 0 || own.length > 0)) return checkToken(c, token)
+  let known = verified.get(c.secret)
   const hit = known?.get(token)
-  if (hit) return hit
-  const r = await checkToken({ secret, keys: signingKeys(secret) }, token)
-  if ('fault' in r) return null
-  if (token.length > MAX_VERIFIED_LENGTH) return r.claims
-  if (!known) verified.set(secret, (known = new Map()))
+  if (hit) return { claims: hit }
+  const r = await checkToken(c, token)
+  if ('fault' in r || token.length > MAX_VERIFIED_LENGTH) return r
+  // the keys were changed meanwhile: this answer is of the old ones
+  if (own.length > 0 && signingKeys(c.secret) !== own) return r
+  known = verified.get(c.secret)
+  if (!known) verified.set(c.secret, (known = new Map()))
   if (known.size >= MAX_VERIFIED) known.delete(known.keys().next().value!)
   known.set(token, Object.freeze(r.claims))
-  return r.claims
+  return r
 }
 
 /** Why a token that {@link verifyJwt} refused is not valid. */
