@@ -1,5 +1,6 @@
 /** GoTrue's models package: the rows of the auth schema and what is done with them. Rows keep their column names. */
 import { randomBytes, sha256Base64Url, toBase64Url } from '../../crypto.js'
+import type { Database } from '../../db/database.js'
 import type { EngineTx } from '../../db/engine.js'
 import { decryptString, encryptString, parseRefreshToken, secureAlphanumeric, signatureValid, type CountedToken, type Encryption } from './crypto.js'
 import { NotFound } from './errors.js'
@@ -119,8 +120,10 @@ export async function updateOnly<T extends { id: string; updated_at: Date }>(tx:
     [row.id, ...all.map((c) => row[c])]
   )
 }
+/** Postgres's json has no zone for a `timestamp` (such as `sessions.refreshed_at`), which holds UTC; `new Date` would take it for local time. */
+const dateOf = (v: string): Date => new Date(/(Z|[+-]\d\d(:?\d\d)?)$/i.test(v) ? v : `${v}Z`)
 const dated = <T extends object>(rows: T[]): T[] => {
-  for (const r of rows as Record<string, unknown>[]) for (const k in r) if ((k.endsWith('_at') || k === 'not_after' || k.endsWith('_until')) && typeof r[k] === 'string') r[k] = new Date(r[k] as string)
+  for (const r of rows as Record<string, unknown>[]) for (const k in r) if ((k.endsWith('_at') || k === 'not_after' || k.endsWith('_until')) && typeof r[k] === 'string') r[k] = dateOf(r[k] as string)
   return rows
 }
 export async function select<T extends object>(tx: Tx, table: string, where: string, params: unknown[]): Promise<T[]> {
@@ -134,7 +137,9 @@ const USER = `select u.*,
   (select coalesce(json_agg(f order by f.created_at, f.id), '[]') from auth.mfa_factors f where f.user_id = u.id) as factors
   from auth.users u`
 export async function users(tx: Tx, where: string, params: unknown[]): Promise<User[]> {
-  const { rows } = await tx.query<User>(`${USER} where u.instance_id = '${NIL}' and ${where}`, params)
+  return whole((await tx.query<User>(`${USER} where u.instance_id = '${NIL}' and ${where}`, params)).rows)
+}
+function whole(rows: User[]): User[] {
   for (const u of rows) {
     dated(u.identities)
     dated(u.factors)
@@ -147,6 +152,12 @@ async function findUser(tx: Tx, where: string, params: unknown[]): Promise<User>
   return u
 }
 export const userById = (tx: Tx, id: string) => findUser(tx, 'u.id = $1', [id])
+/** {@link userById} for every call of a signed-in user: outside a transaction, and with a plan that is kept if the engine can. */
+export async function lookupUser(db: Database, id: string): Promise<User> {
+  const u = await db.lookup<User>(`${USER} where u.instance_id = '${NIL}' and u.id = $1`, [id])
+  if (!u) throw new NotFound('User not found')
+  return whole([u])[0]
+}
 export const userByEmail = (tx: Tx, email: string, aud: string) => findUser(tx, 'lower(u.email) = $1 and u.aud = $2 and u.is_sso_user = false', [email.toLowerCase(), aud])
 export const userByPhone = (tx: Tx, phone: string, aud: string) => findUser(tx, 'u.phone = $1 and u.aud = $2 and u.is_sso_user = false', [phone, aud])
 export const userByPhoneChange = (tx: Tx, phone: string, aud: string) => findUser(tx, 'u.phone_change = $1 and u.aud = $2 and u.is_sso_user = false', [phone, aud])
@@ -382,14 +393,16 @@ export function newSession(userId: string, g: Grant): Session {
 export async function createSession(tx: Tx, { amr: _, ...row }: Session): Promise<void> {
   await insert(tx, 'sessions', row)
 }
+const SESSION = `select s.*, (select coalesce(json_agg(json_build_object('method', a.authentication_method, 'at', a.updated_at)), '[]') from auth.mfa_amr_claims a where a.session_id = s.id) as amr
+       from auth.sessions s where s.id = $1`
 /** @param lock skips a session that another request holds: it counts as not found, and the caller tries again */
 export async function sessionById(tx: Tx, id: string, lock = false): Promise<Session> {
   if (lock && (await tx.query('select id from auth.sessions where id = $1 limit 1 for update skip locked', [id])).rows.length === 0) throw new NotFound('Session not found')
-  const [s] = (
-    await tx.query<Session>(
-      `select s.*, (select coalesce(json_agg(json_build_object('method', a.authentication_method, 'at', a.updated_at)), '[]') from auth.mfa_amr_claims a where a.session_id = s.id) as amr
-       from auth.sessions s where s.id = $1`, [id])
-  ).rows
+  return sessionOf((await tx.query<Session>(SESSION, [id])).rows[0])
+}
+/** {@link sessionById}, as {@link lookupUser} is to {@link userById}. */
+export const lookupSession = async (db: Database, id: string): Promise<Session> => sessionOf(await db.lookup<Session>(SESSION, [id]))
+function sessionOf(s: Session | undefined): Session {
   if (!s) throw new NotFound('Session not found')
   s.amr = s.amr.map((a) => ({ method: a.method, at: new Date(a.at) }))
   if (s.refresh_token_counter !== null) s.refresh_token_counter = Number(s.refresh_token_counter)

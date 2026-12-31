@@ -62,6 +62,13 @@ export interface DbEngine {
   /** the first row of a parameterized query, as the bytes Postgres sent; for results that are passed on unread */
   queryRaw?(sql: string, params: unknown[]): Promise<(Uint8Array | null)[]>
   /**
+   * The first value of the first row (null without one) of a query of our own whose plan is kept for the next time, or
+   * undefined when that didn't work and the ordinary way has to be taken. It has a connection of its own and runs with
+   * our rights: never for SQL that policies or a project's functions have a say in, whose plans may remember a user. The
+   * value must be text or json, which is all that comes in the same form as from {@link query}.
+   */
+  lookup?(sql: string, params: string[]): Promise<string | null | undefined>
+  /**
    * Run `setup` (trusted) and then one parameterized statement, in one trip and one
    * transaction; undefined when this statement can't be sent that way, and nothing ran.
    */

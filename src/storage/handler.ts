@@ -1507,12 +1507,11 @@ export class StorageHandler {
       const own = await this.visible(ctx, bucketId, key, versionId)
       if (own) return own
     }
-    const res = await this.db.query(
+    const row = await this.db.lookup<ObjectRow & { bucket_public: boolean }>(
       `select b.public as bucket_public, o.* from storage.buckets b
        left join storage.objects o on o.bucket_id = b.id and o.name = $2 and ${which('o.', versionId)} where b.id = $1`,
       versionId ? [bucketId, key, versionId] : [bucketId, key]
     )
-    const row = res.rows[0] as (ObjectRow & { bucket_public: boolean }) | undefined
     if (!row || (!ctx.claims && !row.bucket_public)) return noBucket()
     return row.bucket_public && row.id ? row : noObject()
   }

@@ -149,9 +149,9 @@ export class PostgrestHandler {
 
   /** A token may name any role that `authenticator` was granted, which is asked each time: it can be taken back. */
   private async checkRole(cache: RestCache, role: string): Promise<void> {
-    const { rows } = await this.db.query<{ member: boolean }>(`select pg_has_role('authenticator', oid, 'member') and rolname <> 'authenticator' as member from pg_roles where rolname = $1`, [role])
-    if (rows.length === 0) throw new RestError(401, '22023', `role "${role}" does not exist`, null, null, [['WWW-Authenticate', 'Bearer']])
-    if (!rows[0].member) {
+    const known = await this.db.lookup<{ member: boolean }>(`select pg_has_role('authenticator', oid, 'member') and rolname <> 'authenticator' as member from pg_roles where rolname = $1`, [role])
+    if (!known) throw new RestError(401, '22023', `role "${role}" does not exist`, null, null, [['WWW-Authenticate', 'Bearer']])
+    if (!known.member) {
       const status = role === cache.config.anonRole ? 401 : 403
       throw new RestError(status, '42501', `permission denied to set role "${role}"`, null, null, status === 401 ? [['WWW-Authenticate', 'Bearer']] : [])
     }

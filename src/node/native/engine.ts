@@ -18,7 +18,7 @@ import { createPgPool, openSql, poolSize, type PgTarget } from '../../db/pg-pool
 
 const DEFAULT_PG_VERSION = '17.7.0'
 
-/** Beyond the pool: the listener, pg_dump, and CLI commands that attach to a running server. */
+/** Beyond the pool: the listener, lookups, pg_dump, and CLI commands that attach to a running server. */
 const SPARE_CONNECTIONS = 20
 /** A CLI command attached to someone else's server needs little. */
 const ATTACHED_POOL_SIZE = 2
@@ -322,6 +322,7 @@ export async function createNativeEngine(opts: NativeEngineOptions): Promise<DbE
   }
   const engine = createPgPool({
     target,
+    keepPlans: true,
     onClose: async () => {
       if (!childExited) {
         child.kill('SIGINT') // fast shutdown

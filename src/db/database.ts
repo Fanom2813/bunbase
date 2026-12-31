@@ -449,6 +449,16 @@ export class Database {
     return this.engine.query<T>(sql, params, opts)
   }
 
+  /**
+   * The first row of a query of our own (superuser) that many requests need, planned once where the engine can do that:
+   * see {@link DbEngine.lookup} for what may use it. Times are text or dates, depending on the engine.
+   */
+  async lookup<T extends object>(sql: string, params: string[]): Promise<T | undefined> {
+    const row = await this.engine.lookup?.(`select to_json(q) from (${sql}) q`, params)
+    if (row === undefined) return (await this.engine.query<T>(sql, params)).rows[0]
+    return row === null ? undefined : (JSON.parse(row) as T)
+  }
+
   /** Run one or more SQL statements with no params (superuser). */
   exec(sql: string): Promise<unknown> {
     return this.engine.exec(sql)

@@ -9,7 +9,7 @@ import { verifyToken } from './jwt.js'
 import { Issuers } from './oidc.js'
 import { badRequest, CommitWith, forbidden, HttpError, internal, NotFound, tooMany, unprocessable, WeakPassword } from './errors.js'
 import {
-  createIdentity as createIdentityRow, identityOf, insert, isBanned, maybe, NIL, select, sessionById, sessionFault, highestAal, updateOnly, updateProviders, userById, uuid,
+  createIdentity as createIdentityRow, identityOf, insert, isBanned, lookupSession, lookupUser, maybe, NIL, select, sessionFault, highestAal, updateOnly, updateProviders, uuid,
   type Factor, type Identity, type Json, type Session, type Tx, type User,
 } from './models.js'
 
@@ -178,8 +178,8 @@ export class Call {
     const named = session_id && session_id !== NIL
     // side by side: every call of a signed-in user waits for both
     const [user, session] = await Promise.all([
-      maybe(userById(this.pool, sub)),
-      named && UUID.test(session_id) ? maybe(sessionById(this.pool, session_id)) : null,
+      maybe(lookupUser(this.db, sub)),
+      named && UUID.test(session_id) ? maybe(lookupSession(this.db, session_id)) : null,
     ])
     if (!user) throw forbidden('user_not_found', 'User from sub claim in JWT does not exist')
     this.user = user

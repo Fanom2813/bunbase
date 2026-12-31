@@ -33,6 +33,8 @@ export interface PgPoolOptions {
   target: PgTarget
   /** connections to open, besides one that listens for notifications and one for background checks; Bun opens them all on first use */
   max?: number
+  /** keep the plans of {@link DbEngine.lookup}: only for a server of our own, as a connection pooler in between loses them */
+  keepPlans?: boolean
   /** teardown after the connections are closed */
   onClose?: () => Promise<void> | void
 }
@@ -59,7 +61,7 @@ export function poolSize(fallback = defaultPoolSize()): number {
 }
 
 /** A bare `Bun.SQL` client for `target`. Connects on first use. */
-export function openSql(target: PgTarget, max: number, connection: Record<string, string> = {}, idleTimeout = IDLE_SECONDS): SQL {
+export function openSql(target: PgTarget, max: number, connection: Record<string, string> = {}, idleTimeout = IDLE_SECONDS, prepare = false): SQL {
   const { sslmode, path, host, port, ...login } = target
   return new SQL({
     adapter: 'postgres',
@@ -70,7 +72,7 @@ export function openSql(target: PgTarget, max: number, connection: Record<string
     max,
     idleTimeout,
     // Named statements outlive schema changes, and make Bun JSON-encode text that is already JSON.
-    prepare: false,
+    prepare,
     connection,
   } as unknown as SQL.Options)
 }
@@ -82,6 +84,7 @@ export function createPgPool(opts: PgPoolOptions): DbEngine {
   // Its own client, so replacing the pool never drops a subscription.
   let listener: SQL | null = null
   let background: SQL | null = null
+  let lookups: SQL | null = null
 
   /** Hand a connection back, wiped if it may carry someone's session state. */
   const giveBack = async (conn: ReservedSQL, wipe: boolean): Promise<void> => {
@@ -120,6 +123,25 @@ export function createPgPool(opts: PgPoolOptions): DbEngine {
         throw asPgError(e)
       }
     },
+    ...(opts.keepPlans && {
+      async lookup(text: string, params: string[]): Promise<string | null | undefined> {
+        // one connection does: each lookup takes a few microseconds, and they are sent without waiting for each other
+        const own = (lookups ??= openSql(opts.target, 1, {}, IDLE_SECONDS, true))
+        try {
+          const value = ((await own.unsafe(text, params).raw()) as unknown as RawResult)[0]?.[0]
+          return value ? utf8.decode(value) : null
+        } catch (e) {
+          // A value Postgres can't take (class 22) is the caller's doing, who must not cost others the connection. After
+          // anything else, such as a plan that no longer fits the schema, start over with a new one.
+          const { errno } = e as { errno?: unknown }
+          if (lookups === own && !(isSqlState(errno) && errno.startsWith('22'))) {
+            lookups = null
+            void own.close({ timeout: CLOSE_SECONDS }).catch(() => {})
+          }
+          return undefined
+        }
+      },
+    }),
     queryAfter<T>(setup: string, text: string, params: unknown[]): Promise<EngineResults<T>> | undefined {
       const statement = withLiterals(text, params)
       if (statement === null) return undefined
@@ -195,6 +217,7 @@ export function createPgPool(opts: PgPoolOptions): DbEngine {
       await Promise.all([
         sql.close({ timeout: CLOSE_SECONDS }),
         background?.close({ timeout: CLOSE_SECONDS }),
+        lookups?.close({ timeout: CLOSE_SECONDS }),
         listener?.close({ timeout: 0 }),
       ]).catch(() => {})
       await opts.onClose?.()

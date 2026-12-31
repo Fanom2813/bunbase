@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { createBackend, type BunbaseBackend } from '../src/index.js'
 import { attachNativeEngine, createNativeEngine } from '../src/node/native/engine.js'
 import { signJwt } from '../src/jwt.js'
+import { lookupSession, lookupUser, maybe, sessionById, userById } from '../src/auth/gotrue/models.js'
 import type { DbEngine } from '../src/db/engine.js'
 
 const SUPPORTED =
@@ -35,6 +36,91 @@ describe.skipIf(!SUPPORTED)('Postgres connection pool', () => {
       insert into stock values (1, 50);
     `)
   })
+  it('looks up a signed-in user with a kept plan, always as they are now', async () => {
+    const { db } = backend
+    const post = (path: string, body: object) =>
+      backend.fetch(new Request(`http://x/auth/v1/${path}`, { method: 'POST', headers: { apikey: backend.anonKey, 'content-type': 'application/json' }, body: JSON.stringify(body) })).then((r) => r.json() as Promise<any>)
+    const signed = await post('signup', { email: 'kept@example.com', password: 'secret-pass-1', data: { name: 'Zoë "K"', at: '2020-01-01', n: 1.5 } })
+    const id = signed.user.id as string
+    const sid = JSON.parse(Buffer.from(signed.access_token.split('.')[1], 'base64url').toString()).session_id as string
+    // dates, numbers, booleans and json come out as from an ordinary query, run after run
+    const same = async () => {
+      expect(await lookupUser(db, id)).toEqual(await userById(db, id))
+      expect(await lookupSession(db, sid)).toEqual(await sessionById(db, sid))
+    }
+    for (let i = 0; i < 12; i++) await same()
+    // wherever the server is: `refreshed_at` has no zone in the database (and `bun test` itself runs in UTC)
+    const zone = process.env.TZ
+    await db.query(`update auth.sessions set refreshed_at = '2026-07-01 10:00:00.25' where id = $1`, [sid])
+    try {
+      for (const tz of ['America/New_York', 'Asia/Kolkata', 'UTC']) {
+        process.env.TZ = tz
+        expect((await lookupSession(db, sid)).refreshed_at).toEqual(new Date('2026-07-01T10:00:00.250Z'))
+        await same()
+      }
+    } finally {
+      process.env.TZ = zone ?? 'UTC'
+    }
+    expect((await lookupUser(db, id)).created_at).toBeInstanceOf(Date)
+    expect(await engine.lookup!('select to_json(u) from auth.users u where id = $1', [id])).toBeString()
+
+    await db.query(`update auth.users set banned_until = now() + interval '1 hour', email_change_confirm_status = 2 where id = $1`, [id])
+    await same()
+    // the tables may change under it, and so may the connection
+    await db.exec('alter table auth.users add column kept_test int default 7')
+    await same()
+    await db.exec('alter table auth.users drop column kept_test')
+    await same()
+    await db.query(`select pg_terminate_backend(pid) from pg_stat_activity where query like '%to_json(q)%' and pid <> pg_backend_pid()`)
+    for (let i = 0; i < 3; i++) await same()
+    expect(await engine.lookup!('select no_such_column from auth.users where id = $1', [id])).toBeUndefined()
+    await same()
+
+    await db.query('delete from auth.sessions where id = $1', [sid])
+    expect(await maybe(lookupSession(db, sid))).toBeNull()
+    await db.query('delete from auth.users where id = $1', [id])
+    expect(await maybe(lookupUser(db, id))).toBeNull()
+  })
+
+  it('serves public files and custom roles from kept plans, always as they are now', async () => {
+    const { db } = backend
+    const call = (path: string, init: RequestInit = {}, key = backend.serviceRoleKey) =>
+      backend.fetch(new Request(`http://x${path}`, { ...init, headers: { apikey: key, authorization: `Bearer ${key}`, ...init.headers } }))
+    const put = (name: string, body: string) => call(`/storage/v1/object/kept/${name}`, { method: 'POST', body, headers: { 'content-type': 'text/plain', 'x-upsert': 'true' } })
+    const file = (name: string) => backend.fetch(new Request(`http://x/storage/v1/object/public/kept/${name}`))
+    await db.query(`insert into storage.buckets (id, name, public) values ('kept', 'kept', true)`)
+    expect((await put('a.txt', 'one')).status).toBe(200)
+    for (let i = 0; i < 12; i++) expect(await (await file('a.txt')).text()).toBe('one')
+    await put('a.txt', 'second')
+    expect(await (await file('a.txt')).text()).toBe('second')
+    expect((await file('none.txt')).status).toBe(400)
+
+    // a name Postgres refuses is that caller's problem: the connection stays
+    const pid = () => engine.lookup!('select pg_backend_pid()::text', [])
+    const before = await pid()
+    expect(before).toBeString()
+    expect(await engine.lookup!('select $1::text', ['a\0b'])).toBeUndefined()
+    expect(await engine.lookup!('select ($1::text)::uuid::text', ['no uuid'])).toBeUndefined()
+    expect(await pid()).toBe(before!)
+    expect(await (await file('a.txt')).text()).toBe('second')
+
+    await db.query(`update storage.buckets set public = false where id = 'kept'`)
+    expect((await file('a.txt')).status).toBe(400)
+    await db.query(`update storage.buckets set public = true where id = 'kept'`)
+    expect((await call('/storage/v1/object/kept/a.txt', { method: 'DELETE' })).status).toBe(200)
+    expect((await file('a.txt')).status).toBe(400)
+
+    // a role that was granted, taken back and dropped
+    await db.exec('create role kept_role; grant kept_role to authenticator; grant usage on schema public to kept_role; grant select on stock to kept_role')
+    const token = await signJwt({ role: 'kept_role', exp: Math.floor(Date.now() / 1000) + 600 }, 'x'.repeat(40))
+    const read = async () => (await call('/rest/v1/stock?select=id', {}, token)).status
+    for (let i = 0; i < 12; i++) expect(await read()).toBe(200)
+    await db.exec('revoke kept_role from authenticator')
+    expect(await read()).toBe(403)
+    await db.exec('revoke all on stock from kept_role; revoke all on schema public from kept_role; drop role kept_role')
+    expect(await read()).toBe(401)
+  })
+
   afterAll(async () => {
     await backend?.close()
     rmSync(root, { recursive: true, force: true })
