@@ -2,6 +2,12 @@
 
 Written from the commit messages at each release: see [docs/releasing.md](docs/releasing.md).
 
+## [0.2.4](https://github.com/Fanom2813/bunbase/compare/v0.2.3...v0.2.4) (2026-12-31)
+
+### Bug Fixes
+
+* **realtime:** live updates on tables with row level security no longer fall seconds behind when many rows change ([70c8f5c](https://github.com/Fanom2813/bunbase/commit/70c8f5c48eb36b3042a1b842fe352c3f664c7dc7))
+
 ## [0.2.3](https://github.com/Fanom2813/bunbase/compare/v0.2.2...v0.2.3) (2026-12-31)
 
 ## [0.2.2](https://github.com/Fanom2813/bunbase/compare/v0.2.1...v0.2.2) (2026-12-31)
