@@ -107,6 +107,9 @@ begin
   begin
     if current_setting('shared_preload_libraries') like '%pg_stat_statements%' then
       create extension if not exists pg_stat_statements with schema extensions;
+      -- up to 0.2.1 the settings of a request were kept there as they were sent, with the caller's token
+      perform extensions.pg_stat_statements_reset(userid, dbid, queryid) from extensions.pg_stat_statements
+        where query like 'select set_config(%' and query like '%request.jwt.claims%' and query not like '%$1%';
     end if;
   exception when others then
     -- not allowed on this server; everything else works without it

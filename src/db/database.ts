@@ -312,9 +312,13 @@ const contextSql = (ctx: RequestContext): [role: string, claims: string] => [
   ctx.claims ? JSON.stringify(ctx.claims) : '',
 ]
 
+/**
+ * The statements that set them. pg_stat_statements keeps the text of a statement that changes the role as it was sent,
+ * not with `$1` for its values, so the role has a statement of its own and nobody's claims end up there.
+ */
 const contextSetup = (ctx: RequestContext): string => {
   const [role, claims] = contextSql(ctx)
-  return `select set_config('role', ${escapedLiteral(role)}, true), ${claimSettings(claims, ctx.claims)}`
+  return `select ${claimSettings(claims, ctx.claims)}; set local role = ${escapedLiteral(role)}`
 }
 
 export class Database {
@@ -489,7 +493,7 @@ export class Database {
     }
     return this.engine.transaction(async (tx: EngineTx) => {
       if (this.engine.minimalBootstrap) await tx.query(`select set_config('role', $1, true), set_config('request.jwt.claims', $2, true)`, [role, claims])
-      else await tx.query(contextSetup(ctx))
+      else await tx.exec(contextSetup(ctx))
       return fn((sql, params) => tx.query(sql, params))
     }, opts)
   }

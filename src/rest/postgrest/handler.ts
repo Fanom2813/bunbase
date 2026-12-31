@@ -224,7 +224,11 @@ export class PostgrestHandler {
     return ready
   }
 
-  /** `SET LOCAL` for everything a request tells the database. The role comes after its settings and the search path. */
+  /**
+   * `SET LOCAL` for everything a request tells the database. The role comes last, in a statement of its own:
+   * pg_stat_statements keeps the text of a statement that changes the role as it was sent, so that one must hold nothing
+   * private, such as the token in the headers. (`set local` costs a few microseconds less than another `select`.)
+   */
   private setup(cache: RestCache, ctx: RequestContext, req: Request, path: string, schema: string, readOnly: boolean, o: { routine?: Routine; timezone?: string } = {}): string {
     const headers: Record<string, string> = {}
     for (const [k, v] of req.headers) if (k !== 'cookie') headers[k] = v
@@ -243,21 +247,20 @@ export class PostgrestHandler {
       for (const [name, value] of entries) settings += `, set_config(${lit(name)}, ${lit(value)}, true)`
     }
     if (role) append(role.settings)
-    settings += `, set_config('role', ${lit(ctx.role)}, true)`
     const claims = { ...ctx.claims, role: ctx.role }
     settings += `, ${claimSettings(JSON.stringify(claims), claims)}`
     settings += `, set_config('request.method', ${lit(req.method)}, true)`
     settings += `, set_config('request.path', ${lit('/' + path)}, true)`
     settings += `, set_config('request.headers', ${lit(JSON.stringify(headers))}, true)`
     settings += `, set_config('request.cookies', ${lit(cookies ? JSON.stringify(cookies) : '{}')}, true)`
+    append(cache.config.appSettings)
     if (o.timezone !== undefined) settings += `, set_config('timezone', ${lit(o.timezone)}, true)`
     if (o.routine) append(o.routine.settings)
-    append(cache.config.appSettings)
     if (readOnly) settings += ", set_config('transaction_read_only', 'on', true)"
     const isolation = o.routine?.isolation ?? role?.isolation
     const level = isolation && /^(serializable|repeatable read|read committed|read uncommitted)$/i.test(isolation) ? `set transaction isolation level ${isolation}; ` : ''
     const before = cache.config.preRequest ? `; select ${quoteQi(cache.config.preRequest)}()` : ''
-    return `${level}select ${settings}${before}`
+    return `${level}select ${settings}; set local role = ${lit(ctx.role)}${before}`
   }
 
   private async run(cache: RestCache, ctx: RequestContext, req: Request, path: string, schema: string, r: Ready): Promise<Cell[][][]> {
