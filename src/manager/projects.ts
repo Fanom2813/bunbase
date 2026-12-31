@@ -123,9 +123,10 @@ const OWN_DATA = ['pgdata', 'db', 'storage']
 /** Whether there is any file in it. */
 const hasCode = (dir: string): boolean => existsSync(dir) && readdirSync(dir, { recursive: true, withFileTypes: true }).some((e) => e.isFile())
 
-/** Bring what an earlier version kept in the project's folder here. Only the link to another server stays there. */
+/** Bring what an earlier version kept in the project's folder here. Only the link to another server stays there. (env.json was never
+ * in a folder: one there came with somebody's code, and must not set variables of the program.) */
 function moveData(from: string, to: string): boolean {
-  const names = existsSync(from) ? readdirSync(from).filter((n) => !['link.json', '.gitignore', 'server.json', 'server.log'].includes(n)) : []
+  const names = existsSync(from) ? readdirSync(from).filter((n) => !['link.json', '.gitignore', 'server.json', 'server.log', 'env.json'].includes(n)) : []
   if (!names.length) return false
   const pidFile = join(from, 'pgdata', 'postmaster.pid')
   const pids = [join(from, 'server.json'), pidFile].filter((f) => existsSync(f)).map((f) => (f === pidFile ? parseInt(readFileSync(f, 'utf8'), 10) : (JSON.parse(readFileSync(f, 'utf8')) as { pid: number }).pid))
@@ -303,7 +304,14 @@ export class Projects {
         if (hasCode(join(this.dir(there.ref), 'supabase'))) throw new ManagerError(`The project ${there.ref} has settings, migrations or functions of its own. Get them into this folder first: bunbase link --project-ref ${there.ref}, then bunbase pull`)
         p = there
       } else if (there?.folder && !existsSync(there.folder)) {
-        p = there // the folder was moved
+        // moved, or other code of the same name, whose migrations must not run on this data: only the user knows
+        if (!from.ref) {
+          throw new ManagerError(
+            `The project "${there.ref}" was in ${there.folder}, which is gone.\n    If this is that folder, moved: bunbase start --project-ref ${there.ref}\n    If it is another project: set another project_id in supabase/config.toml`
+          )
+        }
+        if (OWN_DATA.some((d) => existsSync(join(old, d)))) throw new ManagerError(`This folder has a database of its own (${old}), and so has the project ${there.ref}. Delete one of them first.`)
+        p = there
       } else if (from.ref) {
         throw new ManagerError(`The project ${from.ref} belongs to ${there!.folder}.`)
       } else {
@@ -372,7 +380,7 @@ export class Projects {
     const run: Running = { state: 'starting', failures: before?.failures ?? 0 }
     this.running.set(ref, run)
     try {
-      if (!existsSync(this.codeDir(ref))) throw new Error(`its folder is gone: ${p.folder}. If it was moved, run bunbase start in the new place.`)
+      if (!existsSync(this.codeDir(ref))) throw new Error(`its folder is gone: ${p.folder}. If it was moved, run this in the new place: bunbase start --project-ref ${ref}`)
       await this.stopLeftOver(ref)
       await this.settlePort(p)
       const logFile = join(this.dir(ref), '.bunbase', 'server.log')

@@ -60,6 +60,9 @@ const redirect = (to: string, headers: Record<string, string> = {}): Response =>
 /** Only a path of ours: a link must not lead away after the login. */
 const ownPath = (p: string | null): string => (p && /^\/(?![/\\])[\w\-./]*$/.test(p) ? p : '/')
 
+/** What a manager answers to a random question, to show that it is this user's before anything secret is sent to it. */
+export const managerProof = (secret: string, nonce: string): string => createHmac('sha256', secret).update(`manager:${nonce}`).digest('hex')
+
 /** What the command line shows instead of a password. */
 export const cliToken = (secret: string): string => createHmac('sha256', secret).update('command line').digest('hex')
 
@@ -494,6 +497,10 @@ export function startManager(opts: ManagerOptions): RunningManager {
   /** `bunbase start` and `stop` in a folder. They prove with the manager's secret that they are this user's. */
   const busy = new Map<string, Promise<void>>()
   async function commandLine(req: Request, what: string): Promise<Response> {
+    if (req.method === 'GET' && what === 'proof') {
+      const nonce = new URL(req.url).searchParams.get('nonce') ?? ''
+      return /^[0-9a-f]{64}$/.test(nonce) ? Response.json({ proof: managerProof(settings.secret, nonce) }) : Response.json({ message: 'Not allowed' }, { status: 400 })
+    }
     const given = req.headers.get('authorization')?.slice('Bearer '.length) ?? ''
     if (req.method !== 'POST' || !safeEqualBytes(Buffer.from(given), Buffer.from(cliToken(settings.secret)))) return Response.json({ message: 'Not allowed' }, { status: 403 })
     const body = (await req.json()) as { ref?: string; start?: boolean } & Folder

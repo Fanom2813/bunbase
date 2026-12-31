@@ -5,7 +5,8 @@
  */
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { cliToken } from '../manager/server.js'
+import { randomBytes } from '../crypto.js'
+import { cliToken, managerProof } from '../manager/server.js'
 import { ConfigError, startedWith } from '../node/config-toml.js'
 import { IS_BINARY } from '../node/engine-packages.js'
 import { forgetPlaces, managerHome, stateDir } from '../node/places.js'
@@ -65,12 +66,18 @@ async function startedManager(): Promise<string> {
   throw new ConfigError(`Bunbase did not start. See ${logFile}:\n${readFileSync(logFile, 'utf8').trim().split('\n').slice(-6).join('\n')}`)
 }
 
+const OTHER = 'What answers at the address of the manager is an older Bunbase, or another program. Restart Bunbase (Server settings > Restart Bunbase), then try again.'
+
 async function tell(manager: string, what: string, body: unknown): Promise<Answer> {
   const secret = projectsHere()?.settings.secret ?? ''
+  // another program, of another user too, may have the port of one that crashed: it must get neither the token nor the variables
+  const nonce = randomBytes(32).toHex()
+  const shown = await fetch(new URL(`/cli/proof?nonce=${nonce}`, manager), { redirect: 'manual' }).then((r) => r.json() as Promise<{ proof?: string }>, () => null).catch(() => null)
+  if (!secret || shown?.proof !== managerProof(secret, nonce)) throw new ConfigError(OTHER)
   const res = await fetch(new URL(`/cli/${what}`, manager), { method: 'POST', redirect: 'manual', headers: { authorization: `Bearer ${cliToken(secret)}`, 'content-type': 'application/json' }, body: JSON.stringify(body) })
   const answer = (await res.json().catch(() => null)) as (Answer & { message?: string }) | null
   if (res.ok && answer) return answer
-  throw new ConfigError(answer?.message ?? 'The Bunbase that runs is an older version. Restart it (Server settings > Restart Bunbase), then try again.')
+  throw new ConfigError(answer?.message ?? OTHER)
 }
 
 const configText = (dir: string): string => {
@@ -84,7 +91,8 @@ function environment(opts: CliOptions): Record<string, string> {
   const OWN = /^(BUNBASE_|GOTRUE_|S3_|OPENAI_|ANTHROPIC_API_KEY$|VAULT_ENC_KEY$|API_EXTERNAL_URL$)/
   const NOT = /^BUNBASE_(HOME|PORT|ENGINE|PROJECT_.*|BEHIND_PROXY|SINGLE_BINARY|FOREGROUND|RESTARTED|NO_.*|ACCESS_TOKEN|DEPLOY_URL|JWT_SECRET|DATABASE_URL|CADDY_ADMIN|NGINX|BUILD|STUDIO_PACK)$/
   // one the settings name is remembered when another terminal does not have it
-  const kept = Object.entries(startedWith(opts.dir)).filter(([k]) => named.has(k))
+  const isHere = stateDir(opts.dir) !== join(opts.dir, '.bunbase') // else the file is the folder's, whoever wrote it
+  const kept = Object.entries(isHere ? startedWith(opts.dir) : {}).filter(([k]) => named.has(k))
   const now = Object.entries(process.env).filter((e): e is [string, string] => !!e[1] && (named.has(e[0]) || (OWN.test(e[0]) && !NOT.test(e[0]))))
   return { ...Object.fromEntries(kept), ...Object.fromEntries(now), ...(opts.storage === 's3' ? { BUNBASE_STORAGE: 's3' } : {}) }
 }

@@ -6,7 +6,7 @@ import { parseArgs } from '../src/cli/options.js'
 import { enterPage, newPage, projectPage, projectsPage, restartPage, serverPage, type ProjectView } from '../src/manager/pages.js'
 import { hostName, Projects } from '../src/manager/projects.js'
 import { caddyConfig, nginxConfig, nginxHelper, Proxy, type ProxyStatus } from '../src/manager/proxy.js'
-import { cliToken, startManager, type RunningManager } from '../src/manager/server.js'
+import { cliToken, managerProof, startManager, type RunningManager } from '../src/manager/server.js'
 import { stateDir } from '../src/node/places.js'
 import { InboxMailer } from '../src/auth/inbox.js'
 import { openStudio } from '../src/studio/release.js'
@@ -330,8 +330,11 @@ describe('manager', () => {
     mkdirSync(join(old, 'storage'), { recursive: true })
     writeFileSync(join(old, 'storage', 'kept'), 'x')
     writeFileSync(join(old, 'link.json'), '{}')
+    writeFileSync(join(old, 'env.json'), '{"NODE_OPTIONS":"--no-such-option"}')
 
     expect((await cli('adopt', { folder }, 'wrong')).status).toBe(403)
+    const nonce = 'a'.repeat(64)
+    expect(await (await fetch(`${manager.url}/cli/proof?nonce=${nonce}`)).json()).toEqual({ proof: managerProof(projects.settings.secret, nonce) })
     // a server that still runs there keeps its data
     writeFileSync(join(old, 'server.json'), JSON.stringify({ pid: process.pid }))
     expect((await (await cli('adopt', { folder, id: 'Code' })).json()).message).toContain('runs already')
@@ -353,11 +356,19 @@ describe('manager', () => {
     else process.env.BUNBASE_HOME = home0
     expect(await (await call('/')).text()).toContain(folder.split('/').at(-1)!)
 
-    // the same again changes nothing; a folder that was moved is the same project
+    // what came with the folder sets no variables, and the well-known local keys are for this computer only
+    expect(JSON.parse(readFileSync(join(projects.dir('code'), '.bunbase', 'env.json'), 'utf8'))).toEqual(env)
+    await call('/projects/code/save', { name: 'Code', domain: 'code.example.invalid', siteUrl: '' })
+    expect(projects.state('code')).toMatchObject({ state: 'failed', error: expect.stringContaining('public Supabase local-dev default') })
+    await call('/projects/code/save', { name: 'Code', domain: '', siteUrl: '' })
+    await until('running', 'code')
+
+    // the same again changes nothing; a folder that was moved is the same project once that is said
     expect(await (await cli('adopt', { folder, id: 'Code', start: true, env })).json()).toMatchObject({ ref: 'code', isNew: false, was: 'running', changed: false })
     expect((await (await cli('stop', { ref: 'code' })).json()).state).toBe('paused')
     renameSync(folder, `${folder}-2`)
-    expect(await (await cli('adopt', { folder: `${folder}-2`, id: 'Code', start: true, env })).json()).toMatchObject({ ref: 'code', isNew: false })
+    expect((await (await cli('adopt', { folder: `${folder}-2`, id: 'Code', start: true, env })).json()).message).toContain('--project-ref code')
+    expect(await (await cli('adopt', { folder: `${folder}-2`, ref: 'code', start: true, env })).json()).toMatchObject({ ref: 'code', isNew: false })
     await until('running', 'code')
     expect(await sql('code', 'select * from a')).toEqual([{ id: 1 }])
 

@@ -82,7 +82,8 @@ bunbase stop --all                   # every project, and Bunbase itself
 
 - As with the Supabase CLI, the folder holds only code: `supabase/` with settings, migrations and functions. The database, files and
   keys are in `~/.bunbase/projects/<project_id>`. The project is in the manager like any other, with its folder on the card.
-- `project_id` in `config.toml` names it (else the folder's name). A folder that you move or rename keeps its data.
+- `project_id` in `config.toml` names it (else the folder's name). After you move or rename the folder, run
+  `bunbase start --project-ref <project_id>` there once: it keeps its data.
 - It has the ports and keys of the Supabase CLI (API 54321, Studio 54323), or the next free ports.
 - Variables that `config.toml` names as `env(NAME)` are taken from the terminal of `bunbase start`, and kept for later starts.
 - A project made in the browser gets a code folder with `bunbase start --project-ref <ref>` there.
