@@ -2,6 +2,20 @@
 
 Written from the commit messages at each release: see [docs/releasing.md](docs/releasing.md).
 
+## [0.2.2](https://github.com/Fanom2813/bunbase/compare/v0.2.1...v0.2.2) (2026-12-31)
+
+### Features
+
+* Studio's Query Performance page suggests missing indexes (Supabase's index_advisor and hypopg, on the native engine) ([55ad2e4](https://github.com/Fanom2813/bunbase/commit/55ad2e437fc6723c076940d9854baa403913a9c2))
+
+### Bug Fixes
+
+* **auth:** looking up the signed-in user takes about 28% less server CPU ([ddc48bf](https://github.com/Fanom2813/bunbase/commit/ddc48bf42702d14406d19f30e0dd2c7c1e2f5910))
+* bunbase gen types > file holds only the types (the server's messages go to stderr), and bunbase stop returns only when the database is down too, so a start right after it works ([ba7b243](https://github.com/Fanom2813/bunbase/commit/ba7b243c83c11cd12e5265ebd75349b0c6992806))
+* looking up the signed-in user is about twice as fast, and public downloads take far less database CPU ([7089b69](https://github.com/Fanom2813/bunbase/commit/7089b691bb310da5828d3dc0b8f0a967cfeb6997))
+* **rest:** inserting a list of rows with supabase-js takes about 25% less server CPU ([4bc1294](https://github.com/Fanom2813/bunbase/commit/4bc129414b6137f740c45f40618413c98450099d))
+* the database's query statistics no longer keep callers' access tokens, and those kept before are removed at the next start ([b7a2c46](https://github.com/Fanom2813/bunbase/commit/b7a2c464e00a443ef59106ce9b85b0032c6add96))
+
 ## [0.2.1](https://github.com/Fanom2813/bunbase/compare/v0.2.0...v0.2.1) (2026-12-30)
 
 ## [0.2.0](https://github.com/Fanom2813/bunbase/compare/v0.1.0...v0.2.0) (2026-12-30)
