@@ -117,3 +117,20 @@ it('reports a missing outer parenthesis after a nested comparison', () => {
   }
   throw Error('Expected an incomplete logical group error')
 })
+
+it('reads simple column lists the same bare, in quotes and through the full grammar', () => {
+  const parse = (list: string) => {
+    const { columns, onConflict } = parseQueryParams(`columns=${list}&on_conflict=${list}`, false)
+    return { columns, onConflict }
+  }
+  // the spaces send it through the grammar
+  const full = parse('b_1 , a$ , b_1')
+  expect(full).toEqual({ columns: ['a$', 'b_1'], onConflict: ['b_1', 'a$', 'b_1'] })
+  expect(parse('b_1,a$,b_1')).toEqual(full)
+  expect(parse('"b_1",a$,"b_1"')).toEqual(full)
+  expect(parse('"a,b",c-d').onConflict).toEqual(['a,b', 'c-d'])
+  for (const bad of ['a,,b', 'a,', '"a']) {
+    expect(() => parseQueryParams(`columns=${bad}`, false)).toThrow('failed to parse columns parameter')
+    expect(() => parseQueryParams(`on_conflict=${bad}`, false)).toThrow('failed to parse on_conflict parameter')
+  }
+})

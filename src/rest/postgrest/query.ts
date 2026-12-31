@@ -318,6 +318,10 @@ function canonical(pairs: [string, string | null][]): string {
 // Leave every other spelling (including malformed input) to the full grammar.
 const plainName = /^[a-zA-Z0-9_$]+$/
 const plainSelection = /^[a-zA-Z0-9_$]+(?:,[a-zA-Z0-9_$]+)*$/
+/** Simple names, each bare or in quotes: supabase-js sends `columns` this way with every list of rows. */
+const plainNames = /^(?:[a-zA-Z0-9_$]+|"[a-zA-Z0-9_$]+")(?:,(?:[a-zA-Z0-9_$]+|"[a-zA-Z0-9_$]+"))*$/
+const nameList = (raw: string, param: string): string[] =>
+  plainNames.test(raw) ? raw.replaceAll('"', '').split(',') : run(columnNames, `failed to parse ${param} parameter (${raw})`, raw)
 const plainField = (name: string): Field => ({ name, path: [] })
 
 const lastPart = (k: string): string => k.slice(k.lastIndexOf('.') + 1)
@@ -377,7 +381,7 @@ export function parseQueryParams(raw: string, callRead: boolean, contentLocation
     const op = (path.includes('not') ? 'not.' : '') + path[path.length - 1]
     return [path.slice(0, -1).filter((p) => p !== 'not'), run(logicTree, `failed to parse logic tree (${v})`, op + v)]
   })
-  const columns = cols == null ? undefined : [...new Set(run(columnNames, `failed to parse columns parameter (${cols})`, cols))].sort()
+  const columns = cols == null ? undefined : [...new Set(nameList(cols, 'columns'))].sort()
   const sel = selection ?? '*'
   const select: SelectItem[] = sel === '*' ? [{ kind: 'field', field: star }]
     : plainSelection.test(sel) ? sel.split(',').map(name => ({ kind: 'field', field: plainField(name) }))
@@ -398,7 +402,7 @@ export function parseQueryParams(raw: string, callRead: boolean, contentLocation
     if (o) filters.push([path, { field: f, ...o }])
     else params.push([f.name, v])
   }
-  const onConflict = conflict == null ? undefined : run(columnNames, `failed to parse on_conflict parameter (${conflict})`, conflict)
+  const onConflict = conflict == null ? undefined : nameList(conflict, 'on_conflict')
 
   const ranges = new Map<string, Range>()
   for (const [k, v] of limits.reverse()) ranges.set(k, restrict(ALL, integer(v)))

@@ -2,8 +2,11 @@
 
 /** A literal that means the same whatever `standard_conforming_strings` is; for text that runs with our own rights. */
 export function escapedLiteral(value: string): string {
+  // most values have nothing to escape: skip the two copies
+  if (!NEEDS_ESCAPE.test(value)) return `E'${value}'`
   return `E'${value.replaceAll('\\', '\\\\').replaceAll("'", "''")}'`
 }
+const NEEDS_ESCAPE = /['\\]/
 
 /** Match PGlite's param serialization: arrays → pg literals, objects → JSON, the rest as text. */
 export function normalizeParams(params: unknown[]): (string | null)[] {

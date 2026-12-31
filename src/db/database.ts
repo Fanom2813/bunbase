@@ -1249,7 +1249,7 @@ export function parseIdentityArgs(identity: string): FunctionArg[] {
 
 /** Double-quote an identifier, without checking what is in it. */
 export function quoteIdentifier(name: string): string {
-  return `"${name.replaceAll('"', '""')}"`
+  return name.includes('"') ? `"${name.replaceAll('"', '""')}"` : `"${name}"`
 }
 
 /**
