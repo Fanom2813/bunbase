@@ -27,6 +27,11 @@ login = true    # ask for the password on this computer too
 
 Kept in memory and reset on restart: the last 1,000 requests, and the last 2,000 Postgres and function log lines each.
 
+## Slow queries
+
+Query Performance lists what the database spends its time on, and its Index Advisor suggests missing indexes once you enable it
+there (native engine only). The texts it shows hold `$1` for values, never what an API caller sent.
+
 ## Not in Bunbase
 
 - Log drains, analytics, the vector buckets page.

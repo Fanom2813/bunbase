@@ -24,11 +24,18 @@ Functions get `SUPABASE_DB_URL` (a socket URL on native, your URL with `--databa
 
 ## Extensions
 
-- In migrations and seeds, `create extension` of one that Supabase has and this engine lacks (`hypopg`, `postgis`...) is
+- In migrations and seeds, `create extension` of one that Supabase has and this engine lacks (`postgis`, `pg_graphql`...) is
   **skipped with a NOTICE**, so a Supabase migration runs. A name Supabase does not have is an error, as there. Functions of a
   skipped one fail later: check `pg_available_extensions` first.
 - `pg_cron`, `pg_net`, `supabase_vault`, `pgmq` are plain SQL (schemas `cron`, `net`, `vault`, `pgmq`); on native they are
   listed and `create extension` works, elsewhere it is a no-op.
+- `index_advisor` 0.2.1 and `hypopg` 1.4.6 (native only) suggest the index a slow query lacks. Switch them on in Studio, or:
+
+```sql
+create extension if not exists hypopg with schema extensions;
+create extension if not exists index_advisor with schema extensions;
+select * from extensions.index_advisor('select * from public.orders where customer = $1');
+```
 
 ## Cron (`cron.*`)
 

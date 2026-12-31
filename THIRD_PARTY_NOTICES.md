@@ -239,6 +239,7 @@ Bun's license file:
 ## Database engines
 
 They are not in the single binary and are downloaded under their own licenses: PostgreSQL (PostgreSQL License), pgvector (PostgreSQL License),
+hypopg and index_advisor (PostgreSQL License),
 PGlite (Apache License 2.0) and `@tinbase/pg-mem` (MIT).
 
 ## npm packages

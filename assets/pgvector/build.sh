@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds pgvector for the PostgreSQL that the native engine downloads: assets/pgvector/<target>.tar.gz, one per target.
 # Needs zig (0.17), which compiles for every target from any computer. To renew: change the versions here and in
-# src/node/native/pgvector.ts, run this, then test/vector.test.ts with BUNBASE_TEST_ENGINE=native on a Mac and on Linux.
+# src/node/native/added-extensions.ts, run this, then test/vector.test.ts with BUNBASE_TEST_ENGINE=native on a Mac and on Linux.
 set -euo pipefail
 VERSION=0.8.2 # what Supabase has for PostgreSQL 17
 SHA256=69f4019389af05dc1c9548deb8628e62878e6e207c03907f2b8af2016472cdaa

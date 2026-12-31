@@ -14,7 +14,7 @@ Anything not listed here works as in Supabase. Details: [database](database.md),
 | Vector buckets | Max 4,000 dimensions; stored in your database | See [storage.md](storage.md) |
 | Engines | `memory` (pg-mem): no RLS, no PL/pgSQL, no cron/pgmq | Use `native` or `wasm` for anything real |
 | Engine `wasm` | Time limits do not stop a query | Use `native` for timeouts |
-| Extensions | A Supabase extension this engine lacks (`hypopg`, `postgis`...) is skipped with a NOTICE in migrations; any other unknown name is an error | Check `pg_available_extensions` |
+| Extensions | A Supabase extension this engine lacks (`postgis`, `pg_graphql`...) is skipped with a NOTICE in migrations; any other unknown name is an error | Check `pg_available_extensions` |
 | pg_cron | In-process; UTC; only while Bunbase runs | Keep the server up for jobs |
 | pg_net (`net.*`) | Link-local addresses (169.254.x.x, fe80::) are refused; everything else, localhost included, works | Nothing |
 | pgmq | Subset: no partitioned or unlogged queues, no message headers | Use plain queues |

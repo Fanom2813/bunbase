@@ -26,7 +26,8 @@
     "LICENSE",
     "THIRD_PARTY_NOTICES.md",
     "assets/logo.svg",
-    "assets/pgvector/*.tar.gz"
+    "assets/pgvector/*.tar.gz",
+    "assets/index_advisor/*.tar.gz"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json && bun run build:studio",
