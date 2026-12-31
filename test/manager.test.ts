@@ -3,11 +3,14 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseArgs } from '../src/cli/options.js'
-import { newPage, projectsPage } from '../src/manager/pages.js'
+import { enterPage, newPage, projectPage, projectsPage, restartPage, serverPage, type ProjectView } from '../src/manager/pages.js'
 import { hostName, Projects } from '../src/manager/projects.js'
-import { caddyConfig, nginxConfig, nginxHelper, Proxy } from '../src/manager/proxy.js'
+import { caddyConfig, nginxConfig, nginxHelper, Proxy, type ProxyStatus } from '../src/manager/proxy.js'
 import { startManager, type RunningManager } from '../src/manager/server.js'
+import { InboxMailer } from '../src/auth/inbox.js'
+import { openStudio } from '../src/studio/release.js'
 import { THEME } from '../src/studio/theme.js'
+import { STYLESHEET } from '../src/studio/ui.js'
 
 const CLI = join(process.cwd(), 'src', 'cli.ts')
 const engine = process.env.BUNBASE_TEST_ENGINE === 'native' ? 'native' : 'wasm'
@@ -21,7 +24,7 @@ it('is what bunbase does alone, and options about a project still mean that proj
 
 it('offers the engines of this computer on the New project page, and refuses one it cannot run', () => {
   const page = newPage(undefined, '', undefined, ['native', 'wasm'])
-  expect(page).toContain('<select id="engine" name="engine">')
+  expect(page).toContain('<select id="engine" name="engine"')
   expect(page).toContain('Native PostgreSQL (recommended)')
   expect(page).toContain('WebAssembly (PGlite)')
   expect(newPage(undefined, '', undefined, ['wasm'])).not.toContain('Native PostgreSQL')
@@ -73,6 +76,28 @@ it("has no colors of its own: they are Studio's variables, with the brand's set 
   expect(css.match(/#[0-9a-f]{3,8}\b|\brgb|\boklch\(|hsl\((?!var)/gi)).toBeNull()
   expect(body.replace(/<svg.*?<\/svg>/gs, '')).not.toMatch(/#[0-9a-f]{6}/i)
   expect(THEME).toContain('--primary-solid')
+})
+
+// (needs Studio's pack, which a checkout downloads once)
+it("is made of Studio's own classes, so that it looks like Studio", { timeout: 180_000 }, async () => {
+  const pack = await openStudio()
+  const css = (await new Response((await pack.read(pack.find(STYLESHEET)!, false)).body as BodyInit).text()).replaceAll('\\', '')
+  const states = ['running', 'starting', 'stopping', 'paused', 'failed'] as const
+  const projects = states.map((state): ProjectView => ({ ref: state, name: 'A', port: 1, createdAt: '', paused: false, state, error: 'x', url: 'http://x', hosts: [{ host: 'a.localhost', url: 'http://a.localhost' }] }))
+  const proxy = (o: Partial<ProxyStatus>): ProxyStatus => ({ kind: null, canStart: false, automatic: false, taken: [], ...o })
+  const on = proxy({ kind: 'caddy', automatic: true })
+  const inbox = new InboxMailer()
+  const mail = async () => (await inbox.serve(new Request('http://localhost/inbox'), new URL('http://localhost/inbox'))).text()
+  const pages = [await mail(), projectsPage(projects, '[]'), projectsPage([], '[]'), newPage(undefined, '', 'wrong'), enterPage(true, undefined, '/', '', 'wrong'), enterPage(false), restartPage(), ...projects.map((p) => projectPage(p, on, '[]'))]
+  for (const p of [on, proxy({ canStart: true }), proxy({ setup: 'x' }), proxy({ error: 'x' }), proxy({})]) {
+    pages.push(serverPage({ baseDomain: 'localhost', managerDomain: 'a.b', localHttps: true }, 'https://bunbase.localhost', p, undefined, { ok: true, text: 'x' }, { version: '1', installed: '2' }))
+  }
+  await inbox.send({ to: 'a@b.c', subject: '<b>', text: 'http://x.test/"onclick="x 123456' })
+  pages.push(await mail())
+  expect(pages.at(-1)).not.toMatch(/<b>|"onclick="x/)
+  const used = new Set(pages.flatMap((p) => [...p.matchAll(/class="([^"]*)"/g)].flatMap((m) => m[1].split(/\s+/))).filter(Boolean))
+  // ours, for places only
+  expect([...used].filter((c) => !css.includes(`.${c}`)).sort()).toEqual(['cover', 'rail'])
 })
 
 it('writes HTTPS for nginx only where there is a certificate', () => {

@@ -7,6 +7,7 @@ import { gzip } from 'node:zlib'
 import { safeEqualBytes } from '../crypto.js'
 import type { BunbaseBackend } from '../index.js'
 import { StudioApi, type StudioApiOptions } from './api.js'
+import { LOGO_SVG } from './logo.js'
 import type { StudioPack } from './pack.js'
 import { openStudio } from './release.js'
 
@@ -116,7 +117,7 @@ function page(title: string, text: string, status: number): Response {
   return new Response(
     `<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="3"><title>Bunbase</title>
 <style>body{font:16px system-ui;display:grid;place-content:center;min-height:90vh;text-align:center;color-scheme:light dark}p{opacity:.7;max-width:36rem}</style>
-<h1>${safe(title)}</h1><p>${safe(text)}</p>`,
+<div>${LOGO_SVG}</div><h1>${safe(title)}</h1><p>${safe(text)}</p>`,
     { status, headers: { 'content-type': TYPES.html, 'cache-control': 'no-store', 'retry-after': '3' } }
   )
 }

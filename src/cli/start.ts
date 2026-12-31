@@ -21,6 +21,7 @@ import { isNetworkExposed } from '../security.js'
 import { S3StorageDriver, s3StorageFromEnv } from '../storage/s3-driver.js'
 import { SplitStorageDriver } from '../storage/storage-places.js'
 import { PROJECT, StudioApi, type StudioApiOptions } from '../studio/api.js'
+import { openStudio as openPack } from '../studio/release.js'
 import { isLoopback, startStudio, type RunningStudio } from '../studio/server.js'
 import { BUNBASE_VERSION, type BucketSeed } from '../types.js'
 import { startAgain } from './again.js'
@@ -514,6 +515,7 @@ export async function runProject(opts: CliOptions): Promise<void> {
     studioOptions.dbSchemas = api.schemas
     studioOptions.maxRows = api.maxRows
   })
+  if (backend.inbox && (cfg.studio.enabled || managed)) backend.inbox.look = () => openPack((m) => console.log(`  ${m}`))
   studio = cfg.studio.enabled || managed ? openStudio(backend, opts, cfg, { port, siteUrl, apiExternalUrl }, studioOptions) : null
   served = backend
   // the port and the database are ours, so no other server is receiving into this folder

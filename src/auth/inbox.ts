@@ -10,6 +10,14 @@
  * `mailer` there and no inbox is mounted.
  */
 import type { MailMessage, Mailer, SmsMessage } from '../types.js'
+import { button, card, container, document, empty, esc, heading, shell, STYLESHEET } from '../studio/ui.js'
+
+/** What the page needs of Studio's pack: its stylesheet and fonts. */
+interface Look {
+  find(like: RegExp): string | undefined
+  has(path: string): boolean
+  read(path: string, brotli: boolean): Promise<{ body: Blob | Uint8Array }>
+}
 
 /** A captured message plus the link/code extracted from its body for the inbox UI. */
 export interface InboxEntry extends MailMessage {
@@ -33,6 +41,9 @@ const CAP = 200
  */
 export class InboxMailer implements Mailer {
   private messages: InboxEntry[] = []
+  /** Studio's pack, for the look of the page; without it the page is plain */
+  look?: () => Promise<Look>
+  private pack?: Promise<Look | undefined>
 
   /** `passthrough` still receives every message (e.g. to also log to console). */
   constructor(
@@ -70,12 +81,28 @@ export class InboxMailer implements Mailer {
     this.messages = []
   }
 
-  /** Serve GET /inbox (HTML), GET /inbox/api/messages (JSON), DELETE (clear). */
-  serve(req: Request, url: URL): Response {
+  /** (not waited for long: a source checkout may be downloading it) */
+  private studio(): Promise<Look | undefined> {
+    this.pack ??= this.look?.().catch(() => void (this.pack = undefined))
+    return Promise.race([this.pack, Bun.sleep(2000).then(() => undefined)])
+  }
+
+  /** Serve GET /inbox (HTML), GET /inbox/api/messages (JSON), DELETE (clear), and Studio's stylesheet and fonts under /inbox/assets/. */
+  async serve(req: Request, url: URL): Promise<Response> {
     const path = url.pathname
     const method = req.method.toUpperCase()
     if (path === '/inbox' || path === '/inbox/') {
-      return new Response(INBOX_HTML, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } })
+      const css = (await this.studio())?.find(STYLESHEET)
+      return new Response(inboxPage(this.messages, css && `inbox/${css}`), { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } })
+    }
+    const file = /^\/inbox\/(assets\/(?:\w+\/)*[\w.-]+\.(woff2|css))$/.exec(path)
+    const pack = file && (await this.studio())
+    if (file && pack?.has(file[1])) {
+      const { body } = await pack.read(file[1], false)
+      const css = file[2] === 'css'
+      // its fonts are asked for here too
+      const content = css ? (await new Response(body as BodyInit).text()).replaceAll('url(/assets/', 'url(/inbox/assets/') : body
+      return new Response(content as BodyInit, { headers: { 'content-type': css ? 'text/css; charset=utf-8' : 'font/woff2', 'cache-control': 'public, max-age=31536000, immutable' } })
     }
     if (path === '/inbox/api/messages') {
       if (method === 'DELETE') {
@@ -91,69 +118,28 @@ export class InboxMailer implements Mailer {
   }
 }
 
-const INBOX_HTML = `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>bunbase · Inbox</title>
-<style>
-  :root { color-scheme: dark; }
-  * { box-sizing: border-box; }
-  body { margin: 0; background: #0a0a0a; color: #fafafa; font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, sans-serif; }
-  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 20px; border-bottom: 1px solid #27272a; position: sticky; top: 0; background: #0a0a0aee; backdrop-filter: blur(6px); }
-  h1 { font-size: 16px; margin: 0; font-weight: 700; }
-  h1 .dot { color: #10b981; }
-  .muted { color: #71717a; font-size: 12px; }
-  button { font: inherit; cursor: pointer; border-radius: 8px; border: 1px solid #27272a; background: #18181b; color: #e4e4e7; padding: 6px 12px; }
-  button:hover { background: #27272a; }
-  main { max-width: 820px; margin: 0 auto; padding: 20px; }
-  .empty { text-align: center; color: #71717a; padding: 80px 20px; }
-  .msg { border: 1px solid #27272a; border-radius: 12px; padding: 16px; margin-bottom: 12px; background: #131316; }
-  .msg .top { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
-  .subject { font-weight: 600; }
-  .to { color: #a1a1aa; font-size: 13px; }
-  .time { color: #52525b; font-size: 12px; white-space: nowrap; }
-  .body { margin-top: 10px; white-space: pre-wrap; color: #c3c2b7; font-size: 13px; word-break: break-word; }
-  .actions { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  .code { font-family: ui-monospace, monospace; font-size: 18px; letter-spacing: 3px; color: #10b981; background: #10b98115; border: 1px solid #10b98130; padding: 4px 10px; border-radius: 8px; }
-  a.link { color: #34d399; text-decoration: none; border: 1px solid #10b98130; background: #10b98110; padding: 6px 12px; border-radius: 8px; }
-  a.link:hover { background: #10b98120; }
-</style>
-</head>
-<body>
-<header>
-  <div>
-    <h1>bunbase <span class="dot">·</span> Inbox</h1>
-    <div class="muted">Captured auth emails and texts — local dev only</div>
-  </div>
-  <div style="display:flex;gap:8px">
-    <button id="refresh">Refresh</button>
-    <button id="clear">Clear</button>
-  </div>
-</header>
-<main id="list"><div class="empty">Loading…</div></main>
-<script>
-  const list = document.getElementById('list')
-  const esc = (s) => s.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]))
-  async function load() {
-    const res = await fetch('/inbox/api/messages')
-    const { messages } = await res.json()
-    if (!messages.length) { list.innerHTML = '<div class="empty">No messages yet. Trigger a magic link, OTP, password reset, or phone sign-in.</div>'; return }
-    list.innerHTML = messages.map((m) => {
-      const when = new Date(m.created_at).toLocaleTimeString()
-      const code = m.code ? '<span class="code">' + esc(m.code) + '</span>' : ''
-      const link = m.link ? '<a class="link" href="' + esc(m.link) + '" target="_blank" rel="noreferrer">Open link →</a>' : ''
-      const actions = (code || link) ? '<div class="actions">' + code + link + '</div>' : ''
-      const subject = m.channel === 'sms' ? 'SMS' : m.subject
-      return '<div class="msg"><div class="top"><span class="subject">' + esc(subject) + '</span><span class="time">' + esc(when) + '</span></div>' +
-        '<div class="to">to ' + esc(m.to) + '</div><div class="body">' + esc(m.text) + '</div>' + actions + '</div>'
-    }).join('')
-  }
-  document.getElementById('refresh').onclick = load
-  document.getElementById('clear').onclick = async () => { await fetch('/inbox/api/messages', { method: 'DELETE' }); load() }
-  load()
-  setInterval(load, 4000)
-</script>
-</body>
-</html>`
+/** The page, made of Studio's parts. It asks for itself now and then, and takes over the new list. */
+function inboxPage(messages: InboxEntry[], css?: string): string {
+  const one = (m: InboxEntry): string =>
+    card(
+      `<div class="flex items-baseline justify-between gap-4"><h2 class="text-sm font-medium text-foreground min-w-0 break-words">${esc(m.channel === 'sms' ? 'SMS' : m.subject)}</h2><time class="shrink-0 text-xs text-foreground-lighter" datetime="${m.created_at}">${m.created_at.slice(11, 19)}</time></div><p class="text-sm text-foreground-lighter">To ${esc(m.to)}</p><p class="mt-3 text-sm text-foreground-light whitespace-pre-wrap break-words">${esc(m.text)}</p>`,
+      m.code || m.link
+        ? `<div class="flex flex-wrap items-center gap-2">${m.code ? button(esc(m.code), { icon: 'copy', type: 'button', more: `data-code="${esc(m.code)}" title="Copy the code"` }) : ''}${m.link ? button('Open link', { variant: 'primary', href: m.link, more: 'target="_blank" rel="noreferrer"' }) : ''}</div>`
+        : ''
+    )
+  const list = messages.length ? messages.map(one).join('') : empty('mail', 'No messages yet', 'Trigger a magic link, OTP, password reset, or phone sign-in, and it shows up here.')
+  const clear = button('Clear', { icon: 'trash', type: 'button', more: 'id="clear"' })
+  return document(
+    'Inbox',
+    shell(container(`${heading('Inbox', 'Emails and texts of Auth on this computer. They are not sent to anybody.', clear)}<div id="list" class="py-12 flex flex-col gap-4">${list}</div>`), { crumb: 'Inbox', home: '/inbox' }),
+    {
+      css,
+      favicon: 'data:,',
+      script: `const times=()=>document.querySelectorAll('time').forEach(t=>{t.textContent=new Date(t.dateTime).toLocaleTimeString()});times();
+const load=async()=>{try{const next=new DOMParser().parseFromString(await(await fetch('/inbox')).text(),'text/html').getElementById('list').innerHTML;if(next!==was){was=next;document.getElementById('list').innerHTML=next;times()}}catch{}};let was='';
+document.getElementById('clear').addEventListener('click',async()=>{await fetch('/inbox/api/messages',{method:'DELETE'});load()});
+addEventListener('click',e=>{const b=e.target.closest('[data-code]');if(b)navigator.clipboard?.writeText(b.dataset.code)});
+setInterval(load,4000);`,
+    }
+  )
+}

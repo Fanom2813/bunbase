@@ -1,14 +1,10 @@
 /**
- * The manager's own pages: login, projects, new project and settings. Plain HTML forms that load Studio's stylesheet:
- * every color, font and size here is one of its variables, so the pages look like Studio, also when that changes.
+ * The manager's own pages: login, projects, new project and settings. Plain HTML forms, made of Studio's parts (src/studio/ui.ts)
+ * and laid out like the page of Studio that does the same.
  */
-import { LOGO_SVG } from '../studio/logo.js'
-import { THEME_SCRIPT } from '../studio/theme.js'
+import { button, badge, card, code, command, container, copyInput, document, empty, esc, formCard, heading, icon, input, itemButton, itemLink, itemPost, line, link, logo, message, moreMenu, passwordInput, row, section, select, separator, shell, stacked, type Icon } from '../studio/ui.js'
 import type { ProxyStatus } from './proxy.js'
 import { isLocalName, type Project, type State } from './projects.js'
-
-/** Text made safe for HTML. */
-const esc = (s: unknown): string => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 
 export interface ProjectView extends Project {
   state: State
@@ -24,177 +20,155 @@ export interface Notice {
   text: string
 }
 
-const CSS = `
-body{margin:0;min-height:100vh;font-size:var(--text-sm);line-height:1.5}
-h1,h2,.brand{font-family:var(--font-heading);font-weight:600;color:var(--foreground)}h1{font-size:var(--text-2xl);line-height:1.3333;letter-spacing:var(--tracking-tight)}h2{font-size:var(--text-xl);line-height:1.4}
-p,h1,h2,ul{margin:0}.hint,.lead{color:var(--muted-foreground)}.lead{font-size:var(--text-base);margin-top:4px}.panel a:not(.btn),.link{color:var(--foreground);text-decoration:underline;text-decoration-color:var(--border-stronger);text-underline-offset:3px}.panel a:not(.btn):hover{text-decoration-color:currentColor}
-label{display:block;color:var(--foreground)}
-input,select{width:100%;height:34px;padding:0 12px;font:inherit;color:var(--foreground);background:var(--field);border:1px solid var(--input);border-radius:var(--radius-md)}input:hover,select:hover{border-color:var(--border-control-hover)}input::placeholder{color:var(--tertiary-foreground);opacity:1}input[readonly]{color:var(--muted-foreground);border-color:var(--border)}
-input:focus-visible,select:focus-visible,button:focus-visible,a:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
-.btn{display:inline-flex;align-items:center;justify-content:center;height:26px;padding:0 10px;font-size:var(--text-xs);font-weight:500;line-height:1;white-space:nowrap;cursor:pointer;color:var(--foreground);background:var(--secondary);border:0;border-radius:var(--radius-md);box-shadow:var(--button-shadow-default);transition:background-color .2s}
-[data-theme=light] .btn{background:var(--card)}.btn:hover,[data-theme=light] .btn:hover{background:color-mix(in oklab,var(--foreground) 6%,var(--card))}
-.btn.go,[data-theme=light] .btn.go{color:var(--primary-solid-foreground);background:var(--primary-solid);box-shadow:var(--button-shadow-raised)}.btn.go:hover,[data-theme=light] .btn.go:hover{background:var(--primary-solid-hover)}
-.btn.bad,[data-theme=light] .btn.bad{color:var(--destructive-foreground);background:var(--destructive);box-shadow:var(--button-shadow-raised)}.btn.bad:hover,[data-theme=light] .btn.bad:hover{background:var(--destructive-hover)}.btn:disabled{opacity:.5;cursor:default}
-.notice{padding:12px 16px;margin-bottom:24px;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--foreground);background:color-mix(in oklab,var(--color-green-900) 8%,var(--card));border:1px solid color-mix(in oklab,var(--color-green-900) 30%,transparent);border-radius:var(--radius-lg)}.notice.bad{background:color-mix(in oklab,var(--destructive) 8%,var(--card));border-color:var(--border-destructive)}
-.enter{display:grid;grid-template-columns:minmax(0,560px) 1fr;min-height:100vh}.enter main{padding:32px;border-right:1px solid var(--border);display:flex;flex-direction:column}
-.brand{display:flex;align-items:center;gap:8px;font-size:var(--text-xl)}.brand svg{width:28px;height:28px}
-.enter form{width:100%;max-width:384px;margin:88px auto auto}.enter h1{font-size:var(--text-3xl);line-height:1.2}.enter .lead{margin:8px 0 32px}.enter .field{display:block;margin-bottom:24px}.enter label{margin-bottom:8px}.enter .field .hint{margin-top:8px}.enter input{height:42px}.enter .btn.go{width:100%;height:42px;font-size:var(--text-base)}
-.enter aside{background:var(--card);display:grid;place-items:center}.enter aside svg{width:min(46%,340px);height:auto}
-.pass{position:relative}.pass input{padding-right:60px}.pass button{position:absolute;right:4px;top:0;bottom:0;margin:auto;height:26px;padding:0 8px;font-size:var(--text-xs);font-weight:500;color:var(--muted-foreground);cursor:pointer;border-radius:var(--radius-sm)}.pass button:hover{color:var(--foreground)}
-header.top{height:48px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:4px;padding:0 12px 0 16px}header.top .brand{font-size:var(--text-base);margin-right:auto}header.top .brand svg{width:22px;height:22px}
-.quiet{display:inline-flex;align-items:center;height:26px;padding:0 10px;font-size:var(--text-xs);font-weight:500;color:var(--muted-foreground);cursor:pointer;border-radius:var(--radius-md)}.quiet:hover{color:var(--foreground);background:var(--accent)}
-.page{max-width:1200px;margin:0 auto;padding:48px 24px 80px}.page.narrow{max-width:900px}.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.head{justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:32px}
-.projects{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px;list-style:none;padding:0}
-.project,.panel{background:var(--card);border:1px solid var(--border);border-radius:var(--radius-lg);box-shadow:0 1px 2px hsl(var(--colors-black)/.04)}
-.project{position:relative;padding:20px;min-height:160px;display:flex;flex-direction:column;gap:2px}.project:hover{border-color:var(--border-stronger)}
-.project h2{font:500 var(--text-sm)/1.5 var(--font-sans);overflow-wrap:anywhere;padding-right:76px}.project h2 a::after{content:"";position:absolute;inset:0;border-radius:inherit}.project .foot{margin-top:auto;display:flex;justify-content:space-between;align-items:center;min-height:26px}.project .foot form{position:relative;z-index:1}.project .quiet{position:absolute;z-index:1;right:12px;top:16px}.address{color:var(--muted-foreground);overflow-wrap:anywhere}
-.state{display:inline-flex;align-items:center;gap:8px;color:var(--muted-foreground)}.state::before{content:"";flex:none;width:8px;height:8px;border-radius:50%;background:var(--tertiary-foreground)}.state.running::before{background:var(--color-green-900)}.state.failed::before{background:var(--destructive)}.state.starting::before,.state.stopping::before{background:var(--warning)}
-.empty{border:1px dashed var(--input);border-radius:var(--radius-lg);padding:64px 24px;text-align:center}.empty svg{width:56px;height:56px;margin:0 auto 16px}.empty p{color:var(--muted-foreground);margin:4px 0 24px}
-section{margin-top:40px}section>h2+.hint{margin-top:2px}.panel{margin-top:16px}.part{padding:16px 20px}.part+.part{border-top:1px solid var(--border)}.part.end{display:flex;flex-direction:row-reverse;gap:8px;padding:12px 20px}.between{display:flex;justify-content:space-between;align-items:center;gap:16px}.between>:first-child{min-width:0;overflow-wrap:anywhere}
-.field{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:8px 32px;align-items:start}.field .hint{margin-top:2px}
-code,pre,input.code{font-family:var(--default-mono-font-family);font-size:var(--text-xs)}code{padding:1px 4px;background:var(--muted);border:1px solid var(--border);border-radius:var(--radius-sm)}pre{margin:12px 0 0;padding:12px;background:var(--field);border:1px solid var(--border);border-radius:var(--radius-md);white-space:pre-wrap;overflow-wrap:anywhere}
-.copy{display:flex;align-items:center;gap:8px}
-@media(max-width:860px){.enter{grid-template-columns:1fr}.enter main{border:0}.enter aside{display:none}.enter form{margin-top:64px}.page{padding-top:32px}}
-@media(max-width:640px){.field{grid-template-columns:1fr}}
+const note = (n?: Notice): string => (n ? message(n.ok ? 'success' : 'destructive', esc(n.text)) : '')
+
+/** The page is loaded again when a project changes its state, unless somebody types. */
+const LIVE = `const live=document.querySelector('[data-states]');
+if(live){let at=live.dataset.states;const look=async()=>{try{const r=await fetch('/manager/states');if(r.status===401)return location.assign('/login');if(await r.text()!==at&&!document.querySelector('input:focus,[data-menu][open]'))return location.replace(location.pathname)}catch{}setTimeout(look,document.hidden?5000:1000)};setTimeout(look,1000)}
 `
 
-/** Small helps; every form also works without them. */
-const JS = `
-addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;
-if(b.dataset.show){const i=document.getElementById(b.dataset.show);const on=i.type==='password';i.type=on?'text':'password';b.textContent=on?'Hide':'Show'}
-if(b.dataset.copy){navigator.clipboard?.writeText(b.dataset.copy).then(()=>{b.textContent='Copied';setTimeout(()=>b.textContent='Copy',1500)})}});
-addEventListener('submit',e=>{const b=e.submitter;if(b)setTimeout(()=>{b.disabled=true;if(b.dataset.busy)b.textContent=b.dataset.busy})});
-addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
-const pick=document.getElementById('engine');
-if(pick)pick.addEventListener('change',()=>document.querySelectorAll('[data-engine]').forEach(p=>{p.hidden=p.dataset.engine!==pick.value}));
-const live=document.querySelector('[data-states]');
-if(live){let at=live.dataset.states;const look=async()=>{try{const r=await fetch('/manager/states');if(r.status===401)return location.assign('/login');if(await r.text()!==at&&!document.querySelector('input:focus'))return location.replace(location.pathname)}catch{}setTimeout(look,document.hidden?5000:1000)};setTimeout(look,1000)}
-`
-
-/** @param css Studio's stylesheet */
-function document(title: string, body: string, css?: string): string {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)} | Bunbase</title><link rel="icon" href="/manager/logo.svg"><script>${THEME_SCRIPT}</script>${css ? `<link rel="stylesheet" href="/${esc(css)}">` : ''}<style>${CSS}</style></head><body class="control-surface-shadows">${body}<script>${JS}</script></body></html>`
-}
-
-const note = (n?: Notice): string => (n ? `<p class="notice${n.ok ? '' : ' bad'}" role="${n.ok ? 'status' : 'alert'}">${esc(n.text)}</p>` : '')
-
-const field = (id: string, label: string, control: string, hint = ''): string =>
-  `<div class="field"><div><label for="${id}">${label}</label>${hint && `<p class="hint">${hint}</p>`}</div>${control}</div>`
-
-const password = (id: string, label: string, autocomplete: string, hint = ''): string =>
-  field(id, label, `<div class="pass"><input id="${id}" name="${id}" type="password" autocomplete="${autocomplete}" required${autocomplete === 'new-password' ? ' minlength="8"' : ''}><button type="button" data-show="${id}">Show</button></div>`, hint)
-
-/** A card as Studio's settings have them: rows, and the buttons below. The main one comes first: it is what Enter presses. */
-const parts = (...rows: string[]): string => rows.filter(Boolean).map((r) => `<div class="part">${r}</div>`).join('')
-const formCard = (action: string, rows: string[], button: string): string =>
-  `<form class="panel" method="post" action="${action}">${parts(...rows)}<div class="part end">${button}</div></form>`
-const section = (title: string, hint: string, body: string): string => `<section><h2>${title}</h2><p class="hint">${hint}</p>${body}</section>`
+const frame = (title: string, at: 'projects' | 'server' | '', body: string, css?: string, script = '', crumb = ''): string =>
+  document(
+    title,
+    shell(body, {
+      crumb,
+      menu: itemLink('settings', 'Server settings', '/server'),
+      menuEnd: itemPost('out', 'Sign out', '/logout'),
+      nav: [
+        { icon: 'boxes', text: 'Projects', href: '/', active: at === 'projects' },
+        { icon: 'settings', text: 'Server settings', href: '/server', active: at === 'server' },
+      ],
+    }),
+    { css, script: LIVE + script }
+  )
 
 /** Login, or the choice of a password at the first visit. */
 export function enterPage(first: boolean, css?: string, next = '/', token = '', error?: string): string {
+  const wrong = error ? message('destructive', esc(error)) : ''
+  const go = (label: string, busy: string) => button(label, { variant: 'primary', size: 'large', busy })
   const form = first
-    ? `<form method="post" action="/setup"><h1>Set your password</h1><p class="lead">It protects every project on this server.</p>${note(error ? { ok: false, text: error } : undefined)}<input type="hidden" name="token" value="${esc(token)}">${password('password', 'Password', 'new-password', 'At least 8 characters.')}${password('again', 'Password again', 'new-password')}<button class="btn go" data-busy="Saving…">Set password</button></form>`
-    : `<form method="post" action="/login"><h1>Welcome back</h1><p class="lead">Sign in to your server</p>${note(error ? { ok: false, text: error } : undefined)}<input type="hidden" name="next" value="${esc(next)}">${password('password', 'Password', 'current-password')}<button class="btn go" data-busy="Signing in…">Sign in</button></form>`
-  return document(first ? 'Set your password' : 'Sign in', `<div class="enter"><main><span class="brand">${LOGO_SVG}Bunbase</span>${form}</main><aside aria-hidden="true">${LOGO_SVG.replaceAll('id="bun', 'id="big').replaceAll('url(#bun', 'url(#big')}</aside></div>`, css)
-}
-
-const frame = (title: string, body: string, css?: string, narrow = false): string =>
-  document(
-    title,
-    `<header class="top"><a class="brand" href="/">${LOGO_SVG}Bunbase</a><a class="quiet" href="/server">Server settings</a><form method="post" action="/logout"><button class="quiet">Sign out</button></form></header><main class="page${narrow ? ' narrow' : ''}">${body}</main>`,
-    css
+    ? `<form method="post" action="/setup" class="flex flex-col gap-4">${wrong}<input type="hidden" name="token" value="${esc(token)}">${stacked('password', 'Password', passwordInput('password', 'new-password'), 'At least 8 characters.')}${stacked('again', 'Password again', passwordInput('again', 'new-password'))}${go('Set password', 'Saving…')}</form>`
+    : `<form method="post" action="/login" class="flex flex-col gap-4">${wrong}<input type="hidden" name="next" value="${esc(next)}">${stacked('password', 'Password', passwordInput('password', 'current-password'))}${go('Sign in', 'Signing in…')}</form>`
+  const [title, text] = first ? ['Set your password', 'It protects every project on this server'] : ['Welcome back', 'Sign in to your server']
+  const big = logo(280).replaceAll('id="bun', 'id="big').replaceAll('url(#bun', 'url(#big')
+  return document(
+    first ? 'Set your password' : 'Sign in',
+    `<div class="relative flex flex-col bg-alternative min-h-screen"><div class="absolute top-0 w-full px-8 mx-auto sm:px-6 lg:px-8 mt-6"><span class="flex items-center gap-2 text-xl font-medium text-foreground">${logo(24)}Bunbase</span></div><div class="flex flex-1 h-full"><main class="flex flex-col items-center flex-1 shrink-0 px-5 pt-16 pb-8 border-r shadow-lg bg-studio border-default"><div class="flex-1 flex flex-col justify-center w-[330px] sm:w-[384px]"><div class="mb-10"><h1 class="mt-8 mb-2 lg:text-3xl">${title}</h1><h2 class="text-sm text-foreground-light">${text}</h2></div>${form}</div></main><aside class="flex-col items-center justify-center flex-1 shrink hidden basis-1/4 xl:flex" aria-hidden="true">${big}</aside></div></div>`,
+    { css }
   )
+}
 
 /** A project's settings: in Studio, which only opens while the project runs. */
 export const settingsPath = (p: { ref: string; state: State }): string => (p.state === 'running' ? `/project/${p.ref}/settings/general` : `/projects/${p.ref}`)
 
-const STATES: Record<State, string> = { running: 'Running', starting: 'Starting…', stopping: 'Stopping…', paused: 'Paused', failed: 'Not running' }
-
-const action = (ref: string, what: string, label: string, busy: string, about = ''): string =>
-  `<form method="post" action="/projects/${ref}/${what}"><button class="btn" data-busy="${busy}"${about && ` title="${esc(about)}" aria-label="${esc(`${label}: ${about}`)}"`}>${label}</button></form>`
+const act = (p: { ref: string }, what: string): string => `/projects/${p.ref}/${what}`
+const post = (action: string, control: string): string => `<form method="post" action="${action}">${control}</form>`
 
 /** What can be done with a project in its state. While it starts, it can only be paused. */
 const actions = (p: ProjectView): string => {
-  const pause = action(p.ref, 'pause', 'Pause', 'Stopping…', `Stops ${p.name} and frees its memory. Its data stays.`)
-  const restart = (label: string) => action(p.ref, 'restart', label, 'Starting…', `Starts ${p.name} again.`)
+  const pause = itemPost('pause', 'Pause', act(p, 'pause'), `Stops ${p.name} and frees its memory. Its data stays.`)
+  const restart = (label: string) => itemPost('refresh', label, act(p, 'restart'), `Starts ${p.name} again.`)
   const shown: Record<State, string> = {
     running: restart('Restart') + pause,
     failed: restart('Try again') + pause,
     starting: pause,
     stopping: '',
-    paused: action(p.ref, 'resume', 'Resume', 'Starting…', `Starts ${p.name}.`),
+    paused: itemPost('play', 'Resume', act(p, 'resume'), `Starts ${p.name}.`),
   }
-  return `<div class="row">${shown[p.state]}</div>`
+  return shown[p.state] && separator + shown[p.state]
+}
+
+/** What Studio says at the bottom of a project's card; nothing while all is well. */
+const STATUS: Record<State, [icon: Icon, text: string, look: string] | undefined> = {
+  running: undefined,
+  starting: ['refresh', 'Project is coming up', 'border-warning-400 [&>svg]:text-warning-600'],
+  stopping: ['pause', 'Project is pausing', 'border-strong [&>svg]:text-foreground'],
+  paused: ['pause', 'Project is paused', 'border-strong [&>svg]:text-foreground'],
+  failed: ['warning', 'Project is not running', 'border-destructive-400 [&>svg]:text-destructive-600'],
 }
 
 export function projectsPage(projects: ProjectView[], states: string, css?: string, notice?: Notice, proxy?: ProxyStatus): string {
   // its name, once something in front answers to it
   const address = (p: ProjectView) => (proxy?.automatic && p.hosts.find((h) => !proxy.taken.includes(h.host))?.url) || p.url
-  const card = (p: ProjectView) => `<li class="project">
-<h2>${p.state === 'running' ? `<a href="/project/${p.ref}">${esc(p.name)}</a>` : esc(p.name)}</h2><a class="quiet" href="${settingsPath(p)}" aria-label="Settings of ${esc(p.name)}">Settings</a>
-<p class="address">${esc(address(p))}</p><div class="foot"><span class="state ${p.state}">${STATES[p.state]}</span>${actions(p)}</div></li>`
+  const item = (p: ProjectView): string => {
+    const status = STATUS[p.state]
+    return `<li class="list-none h-min" data-name="${esc(`${p.name} ${p.ref}`.toLowerCase())}"><div class="group relative text-left bg-surface-100 border rounded-md flex flex-row transition ease-in-out duration-150 cursor-pointer hover:bg-surface-200 hover:border-control h-44 pt-5 pb-0">
+<div class="flex h-full w-full flex-col space-y-2"><div class="w-full flex flex-col gap-y-0.5 px-5"><div class="flex items-center justify-between"><h2 class="text-sm shrink truncate pr-5"><a class="cover" href="${p.state === 'running' ? `/project/${p.ref}` : settingsPath(p)}">${esc(p.name)}</a></h2><div class="relative z-10">${moreMenu(`Project ${p.name} actions`, itemButton('copy', 'Copy project ID', `data-copy="${esc(p.ref)}"`) + itemLink('settings', 'Settings', settingsPath(p)) + actions(p))}</div></div><p class="text-sm text-foreground-lighter truncate">${esc(address(p))}</p></div>
+${status ? `<div role="status" class="w-full mt-auto! p-5 flex flex-row gap-x-2 items-center"><div class="shrink-0 w-6 h-6 border rounded-md flex items-center justify-center ${status[2]}">${icon(status[0])}</div><p class="text-xs">${status[1]}</p></div>` : ''}</div></div></li>`
+  }
+  const create = button('New project', { variant: 'primary', icon: 'plus', href: '/new' })
   const list = projects.length
-    ? `<ul class="projects">${projects.map(card).join('')}</ul>`
-    : `<div class="empty">${LOGO_SVG}<h2>Create your first project</h2><p>Each project gets its own PostgreSQL database, users, files and API keys.</p><a class="btn go" href="/new">New project</a></div>`
-  return frame('Projects', `<div class="row head"><h1>Projects</h1>${projects.length ? '<a class="btn go" href="/new">New project</a>' : ''}</div>${note(notice)}<div data-states="${esc(states)}">${list}</div>`, css)
+    ? `<div class="flex flex-wrap items-center justify-between gap-2 w-full"><div class="relative w-full sm:w-auto"><span class="absolute left-2 top-0 h-full flex items-center text-foreground-light pointer-events-none">${icon('search', 16, '', 2)}</span><input type="search" id="search" aria-label="Search for a project" placeholder="Search for a project" class="flex w-full md:w-64 rounded-md border border-control hover:border-control-hover bg-field placeholder:text-foreground-muted focus:border-control-hover focus-ring transition-colors duration-200 text-xs pl-8 px-2.5 py-1 h-[26px]"></div>${create}</div>
+<ul class="w-full mx-auto grid grid-cols-1 gap-4 sm:grid-cols-1 md:grid-cols-1 lg:grid-cols-2 xl:grid-cols-3">${projects.map(item).join('')}</ul><p id="none" hidden class="text-sm text-foreground-light">No project has that name.</p>`
+    : empty('boxes', 'Create a project', 'Launch a complete backend built on Postgres.', create)
+  return frame(
+    'Projects',
+    'projects',
+    container(`${heading('Projects')}<div class="pt-12 pb-12 gap-5 flex flex-col" data-states="${esc(states)}">${note(notice)}${list}</div>`, true),
+    css,
+    `const find=document.getElementById('search');find?.addEventListener('input',()=>{let n=0;document.querySelectorAll('[data-name]').forEach(p=>{p.hidden=!p.dataset.name.includes(find.value.trim().toLowerCase());n+=!p.hidden});document.getElementById('none').hidden=n>0});`
+  )
 }
 
 const ENGINES: Record<string, [string, string]> = {
-  native: ['Native PostgreSQL', 'A real PostgreSQL server of its own. Fastest, all extensions, works with any Postgres tool. Recommended.'],
+  native: ['Native PostgreSQL', 'A real PostgreSQL server of its own. Fastest, all extensions, works with any Postgres tool.'],
   wasm: ['WebAssembly (PGlite)', 'PostgreSQL inside the project process: nothing to install, but slower, one connection and fewer extensions.'],
 }
 
 export function newPage(css?: string, name = '', error?: string, engines: string[] = ['native', 'wasm'], engine = ''): string {
-  const options = engines.map((e) => `<option value="${e}"${e === (engine || engines[0]) ? ' selected' : ''}>${esc(ENGINES[e]?.[0] ?? e)}${e === engines[0] ? ' (recommended)' : ''}</option>`).join('')
-  const about = engines.map((e) => `<p class="hint engine" data-engine="${e}"${e === (engine || engines[0]) ? '' : ' hidden'}>${esc(ENGINES[e]?.[1] ?? '')}</p>`).join('')
+  const chosen = engine || engines[0]
+  const about = engines.map((e) => `<p class="text-sm text-foreground-lighter mt-2" data-engine="${e}"${e === chosen ? '' : ' hidden'}>${esc(ENGINES[e]?.[1] ?? '')}</p>`).join('')
+  const options = engines.map((e, i): [string, string] => [e, `${ENGINES[e]?.[0] ?? e}${i ? '' : ' (recommended)'}`])
+  const content = (body: string) => `<div class="px-card py-4">${body}</div>`
   return frame(
     'New project',
-    `<h1>New project</h1><p class="lead">It gets its own PostgreSQL database, users, files and API keys.</p><div style="margin-top:24px">${note(error ? { ok: false, text: error } : undefined)}${formCard('/new', [field('name', 'Project name', `<input id="name" name="name" value="${esc(name)}" maxlength="60" required autofocus autocomplete="off">`), field('engine', 'Database engine', `<div><select id="engine" name="engine">${options}</select>${about}</div>`)], '<button class="btn go" data-busy="Creating…">Create project</button><a class="btn" href="/">Cancel</a>')}</div>`,
+    '',
+    `<section class="relative mx-auto my-10 max-w-2xl px-5">${error ? `<div class="mb-4">${note({ ok: false, text: error })}</div>` : ''}<form method="post" action="/new"><div class="bg-surface-100 rounded-md border shadow-xs overflow-hidden mb-4 md:mb-8"><div class="bg-surface-100 border-b border-default flex items-center px-card py-4"><div><h1 class="text-base font-semibold">Create a new project</h1><p class="text-sm text-foreground-lighter text-balance">Your project will have its own full Postgres database, users, files and API keys.</p></div></div><div class="divide-y">${content(row('name', 'Project name', input('name', name, 'placeholder="Project name" maxlength="60" required autofocus autocomplete="off"')))}${content(row('engine', 'Database engine', `<div>${select('engine', options, chosen)}${about}</div>`))}</div><div class="bg-surface-100 border-t border-default"><div class="flex flex-row-reverse min-h-12 items-center gap-2 px-card">${button('Create new project', { variant: 'primary', busy: 'Creating…' })}${button('Cancel', { href: '/' })}</div></div></div></form></section>`,
     css,
-    true
+    `const pick=document.getElementById('engine');pick.addEventListener('change',()=>document.querySelectorAll('[data-engine]').forEach(p=>{p.hidden=p.dataset.engine!==pick.value}));`
   )
 }
 
-const between = (what: string, control: string): string => `<div class="between"><div>${what}</div>${control}</div>`
-
 /** For a project that does not run. While it does, its settings are in Studio. */
 export function projectPage(p: ProjectView, proxy: ProxyStatus, states: string, css?: string, notice?: Notice): string {
-  const at = `/projects/${p.ref}`
   const taken = p.hosts.map((h) => h.host).filter((h) => proxy.taken.includes(h))
-  const addresses = p.hosts.map(({ host: h, url }) => {
-    return between(
-      `<a href="${esc(url)}/health" target="_blank" rel="noreferrer">${esc(url)}</a>`,
-      `<form method="post" action="${at}/check"><input type="hidden" name="host" value="${esc(h)}"><button class="btn" data-busy="Checking…">${h.endsWith('.localhost') ? 'Check' : 'Check HTTPS'}</button></form>`
-    )
-  })
+  const addresses = p.hosts.map(({ host, url }) =>
+    line(link(`${url}/health`, esc(url), 'target="_blank" rel="noreferrer"'), post(act(p, 'check'), `<input type="hidden" name="host" value="${esc(host)}">${button(url.startsWith('https') ? 'Check HTTPS' : 'Check', { busy: 'Checking…' })}`))
+  )
   const front = proxy.automatic
     ? taken.length
-      ? `<p>${esc(taken.join(', '))} is already served by something else in your ${proxy.kind} setup, so it was left as it is.</p>`
+      ? line(`${esc(taken.join(', '))} is already served by something else in your ${proxy.kind} setup, so it was left as it is.`)
       : ''
-    : `<p class="hint">For a name of its own it needs Caddy or nginx in front, which is not connected yet. <a href="/server">Connect it</a></p>`
-  const input = (id: string, value: unknown, more: string) => `<input id="${id}" name="${id}" value="${esc(value)}" ${more}>`
+    : line(`For a name of its own it needs Caddy or nginx in front, which is not connected yet. ${link('/server', 'Server settings')}`)
+  const plain = 'autocomplete="off" autocapitalize="none" spellcheck="false"'
+  const now: Record<State, string> = {
+    running: '',
+    starting: message('default', 'Project is coming up. This page goes on by itself.'),
+    stopping: message('default', 'Project is pausing.'),
+    paused: message('default', 'Project is paused. Its data is safe, but apps cannot reach it.', post(act(p, 'resume'), button('Resume project', { variant: 'primary', icon: 'play', busy: 'Starting…' }))),
+    failed: message('destructive', `Project is not running.${p.error ? `\n${esc(p.error)}` : ''}`, post(act(p, 'restart'), button('Try again', { icon: 'refresh', busy: 'Starting…' }))),
+  }
+  const STATE: Record<State, string> = { running: badge('Running', 'success'), starting: badge('Starting', 'warning'), stopping: badge('Stopping'), paused: badge('Paused'), failed: badge('Not running', 'destructive') }
   return frame(
     p.name,
-    `<div data-states="${esc(states)}"><div class="row head"><div><h1>${esc(p.name)}</h1><p class="state ${p.state}" style="margin-top:4px">${STATES[p.state]}</p></div><div class="row">${p.state === 'paused' ? action(p.ref, 'resume', 'Resume', 'Starting…') : p.state === 'failed' ? action(p.ref, 'restart', 'Try again', 'Starting…') : ''}</div></div>${note(notice)}
-${p.error && p.state === 'failed' ? `<p class="notice bad">${esc(p.error)}</p>` : ''}</div>
-${section('Address', 'What your app uses as the Supabase URL.', `<div class="panel">${parts(field('url', 'API URL', `<div class="copy"><input id="url" class="code" readonly value="${esc(p.url)}"><button type="button" class="btn" data-copy="${esc(p.url)}">Copy</button></div>`), front, ...(proxy.automatic || p.domain ? addresses : []))}</div>`)}
-${section(
-  'Settings',
-  'Saving restarts the project, which takes about a second.',
-  formCard(
-    `${at}/save`,
-    [
-      field('name', 'Name', input('name', p.name, 'maxlength="60" required')),
-      field('domain', 'Your own domain', input('domain', p.domain, 'placeholder="api.example.com" autocapitalize="none" spellcheck="false"'), 'Point it at this server first, with an A record. Leave it empty to use the address above.'),
-      field('siteUrl', "Your app's address", input('siteUrl', p.siteUrl, 'type="url" placeholder="https://www.example.com"'), 'Where links in emails, and sign-ins with Google and others, lead back to.'),
-    ],
-    '<button class="btn go" data-busy="Saving…">Save</button>'
-  )
-)}
-${p.state === 'paused' ? '' : section('Pause', 'Frees all memory it uses.', `<div class="panel">${parts(between('Its data stays, but apps cannot reach it and its scheduled jobs do not run.', action(p.ref, 'pause', 'Pause project', 'Stopping…')))}</div>`)}
-${section('Delete', 'Deletes the database, users and files for good. There is no backup.', formCard(`${at}/delete`, [field('confirm', `Type <code>${p.ref}</code> to confirm`, input('confirm', '', 'autocomplete="off" autocapitalize="none" spellcheck="false" required'))], '<button class="btn bad" data-busy="Deleting…">Delete project</button>'))}`,
+    '',
+    container(`${heading('Project Settings', 'General configuration, domains, and lifecycle')}<div class="pt-12 flex flex-col gap-4" data-states="${esc(states)}">${note(notice)}${now[p.state]}</div>
+${section('General settings', 'Saving restarts the project, which takes about a second.', formCard(
+      act(p, 'save'),
+      [
+        row('name', 'Project name', input('name', p.name, 'maxlength="60" required')),
+        row('ref', 'Project ID', copyInput('ref', p.ref), 'Reference used in APIs and URLs.'),
+        row('domain', 'Custom domain', input('domain', p.domain, `placeholder="api.example.com" ${plain}`), 'Point it at this server first, with an A record. Leave it empty to use the address below.'),
+        row('siteUrl', "Your app's address", input('siteUrl', p.siteUrl, `type="url" placeholder="https://www.example.com" ${plain}`), 'Where links in emails, and sign-ins with Google and others, lead back to.'),
+      ],
+      button('Save changes', { variant: 'primary', busy: 'Saving…' })
+    ))}
+${section('Addresses', '', card(row('url', 'API URL', copyInput('url', p.url), 'What your app uses as the Supabase URL.'), front, ...(proxy.automatic || p.domain ? addresses : [])))}
+${p.state === 'paused' || p.state === 'stopping' ? '' : section('Project availability', '', card(line('<p class="text-foreground">Pause project</p><p class="text-foreground-lighter">Frees all memory it uses. Its data stays, but apps cannot reach it and its scheduled jobs do not run.</p>', post(act(p, 'pause'), button('Pause project', { icon: 'pause', busy: 'Stopping…' })))))}
+${section('Delete project', 'Deletes the database, users and files for good. There is no backup.', formCard(act(p, 'delete'), [row('confirm', `Type ${code(esc(p.ref))} to confirm`, input('confirm', '', `${plain} required`))], button('Delete project', { variant: 'danger', busy: 'Deleting…' })))}`),
     css,
-    true
+    '',
+    `<span class="inline-flex items-center gap-2">${esc(p.name)}${STATE[p.state]}</span>`
   )
 }
 
@@ -209,61 +183,63 @@ const newer = ({ version, installed }: { version: string; installed?: string }):
 export function restartPage(css?: string): string {
   return frame(
     'Restarting',
-    `<h1>Restarting Bunbase…</h1><p class="lead" id="wait" role="status">This page goes on by itself in a few seconds.</p>
-<script>{let n=0;const look=async()=>{try{if((await fetch('/health',{cache:'no-store',signal:AbortSignal.timeout(3000)})).ok)return location.replace('/')}catch{}if(++n===60)document.getElementById('wait').textContent='It takes longer than usual. The terminal where Bunbase runs says why.';setTimeout(look,500)};setTimeout(look,1000)}</script>`,
+    'server',
+    container(`<div class="pt-12">${empty('refresh', 'Restarting Bunbase…', '<span id="wait" role="status">This page goes on by itself in a few seconds.</span>')}</div>`),
     css,
-    true
+    `let n=0;const again=async()=>{try{if((await fetch('/health',{cache:'no-store',signal:AbortSignal.timeout(3000)})).ok)return location.replace('/')}catch{}if(++n===60)document.getElementById('wait').textContent='It takes longer than usual. The terminal where Bunbase runs says why.';setTimeout(again,500)};setTimeout(again,1000);`
   )
 }
 
 /** @param own the manager's own name in front, as the browser opens it */
 export function serverPage(s: { baseDomain: string; managerDomain?: string; localHttps?: boolean }, own: string | undefined, proxy: ProxyStatus, css?: string, notice?: Notice, program?: { version: string; installed?: string }): string {
   const name = proxy.kind === 'caddy' ? 'Caddy' : 'nginx'
-  const look = `<form method="post" action="/server/proxy"><button class="btn" data-busy="Looking…">Look again</button></form>`
+  const look = post('/server/proxy', button('Look again', { busy: 'Looking…' }))
   const local = isLocalName(s.baseDomain)
+  const state = (label: string, variant: Parameters<typeof badge>[1], text: string) => line(`<span class="flex items-center gap-2">${badge(label, variant)}<span class="text-foreground">${text}</span></span>`, look)
   const status = proxy.error
-    ? [between(`<span class="state failed">${name} is not connected</span>`, look), `<p style="white-space:pre-wrap">${esc(proxy.error)}</p>`]
+    ? [state('Error', 'destructive', `${name} is not connected`), line(`<span class="whitespace-pre-wrap">${esc(proxy.error)}</span>`)]
     : proxy.automatic
-      ? [between(`<span class="state running">Connected to ${name}. New projects and domains are added by themselves.</span>`, look)]
+      ? [state('Connected', 'success', `${name} gets new projects and domains by itself.`)]
       : proxy.setup
         ? [
-            between('<span class="state starting">nginx is running, and needs one command</span>', look),
-            `<p>To let Bunbase add projects to it, run this once on the server. It installs a small program, owned by root, that can only write Bunbase's own nginx file and reload nginx.</p><pre>${esc(proxy.setup)}</pre>`,
+            state('One step left', 'warning', 'nginx is running, and needs one command'),
+            `<p class="text-sm text-foreground-light">To let Bunbase add projects to it, run this once on the server. It installs a small program, owned by root, that can only write Bunbase's own nginx file and reload nginx.</p>${command(proxy.setup)}`,
           ]
         : proxy.canStart
-          ? [between('<span class="state">Caddy is installed, but not running</span>', look), between(`Bunbase can run it for you. It stops when Bunbase stops.${local ? ' Projects then have names without a port, like <code>http://shop.localhost</code>.' : ''}`, '<form method="post" action="/server/caddy"><button class="btn go" data-busy="Starting…">Start Caddy</button></form>')]
-          : [between('<span class="state">No Caddy or nginx is running here</span>', look), '<p>Projects work at their ports. For domains and HTTPS, install Caddy: Bunbase finds it by itself.</p>']
+          ? [
+              state('Off', 'default', 'Caddy is installed, but not running'),
+              line(`Bunbase can run it for you. It stops when Bunbase stops.${local ? ` Projects then have names without a port, like ${code('http://shop.localhost')}.` : ''}`, post('/server/caddy', button('Start Caddy', { variant: 'primary', busy: 'Starting…' }))),
+            ]
+          : [state('Off', 'default', 'No Caddy or nginx is running here'), line('Projects work at their ports. For domains and HTTPS, install Caddy: Bunbase finds it by itself.')]
+  const https = s.localHttps && proxy.kind === 'caddy'
   const names = [
-    own ? `<p>This page: <a href="${esc(own)}">${esc(own)}</a>. Each project: <code>${s.localHttps && proxy.kind === 'caddy' ? 'https' : 'http'}://&lt;project&gt;.${esc(s.baseDomain)}</code></p>` : '',
+    own ? line(`This page: ${link(own, esc(own))}<br>Each project: ${code(`${https ? 'https' : 'http'}://&lt;project&gt;.${esc(s.baseDomain)}`)}`) : '',
     proxy.kind !== 'caddy'
-      ? '<p class="hint">HTTPS on these names needs Caddy.</p>'
-      : between(
-          s.localHttps ? '<span class="state running">HTTPS is on. http:// goes on working too.</span>' : '<span class="state">HTTPS is off. Most apps do not need it on this computer.</span>',
-          `<form method="post" action="/server/https"><input type="hidden" name="on" value="${s.localHttps ? '' : '1'}"><button class="btn" data-busy="Saving…">Turn ${s.localHttps ? 'off' : 'on'} HTTPS</button></form>`
+      ? line('HTTPS on these names needs Caddy.')
+      : line(
+          `<p class="text-foreground">HTTPS</p><p class="text-foreground-lighter">${https ? 'It is on. http:// goes on working too.' : 'It is off. Most apps do not need it on this computer.'}</p>`,
+          post('/server/https', `<input type="hidden" name="on" value="${https ? '' : '1'}">${button(`Turn ${https ? 'off' : 'on'} HTTPS`, { busy: 'Saving…' })}`)
         ),
-    s.localHttps && proxy.kind === 'caddy' ? '<p>The browser warns until this computer trusts Caddy\'s certificates. Run this once in a terminal; it asks for your password.</p><pre>caddy trust</pre>' : '',
+    https ? `<p class="text-sm text-foreground-light">The browser warns until this computer trusts Caddy's certificates. Run this once in a terminal; it asks for your password.</p>${command('caddy trust')}` : '',
   ]
-  const input = (id: string, value: unknown, more: string) => `<input id="${id}" name="${id}" value="${esc(value)}" ${more} autocapitalize="none" spellcheck="false">`
+  const plain = 'autocapitalize="none" spellcheck="false"'
   return frame(
     'Server settings',
-    `<h1 style="margin-bottom:32px">Server settings</h1>${note(notice)}
-${section('Web server in front', 'Gives projects their domains and HTTPS.', `<div class="panel">${parts(...status)}</div>`)}
-${proxy.automatic && !proxy.error && local ? section('Names on this computer', 'They work in browsers on this computer only. Other programs may not know them: the address with the port always works.', `<div class="panel">${parts(...names)}</div>`) : ''}
-${section(
-  'Domains',
-  'Saving restarts the projects whose address changes.',
-  formCard(
-    '/server/save',
-    [
-      field('baseDomain', 'Projects get an address under', input('baseDomain', s.baseDomain, 'required'), 'With example.com, the project shop gets shop.example.com. Point *.example.com at this server. localhost is for trying it on your own computer.'),
-      field('managerDomain', 'Address of this manager', input('managerDomain', s.managerDomain, 'placeholder="bunbase.example.com"')),
-    ],
-    `<button class="btn go" data-busy="Saving…">Save</button>${s.managerDomain ? '<button class="btn" formaction="/server/check" formnovalidate data-busy="Checking…">Check HTTPS</button>' : ''}`
-  )
-)}
-${section('Password', 'A new password signs out every other browser.', formCard('/server/password', [password('current', 'Current password', 'current-password'), password('password', 'New password', 'new-password', 'At least 8 characters.')], '<button class="btn go" data-busy="Saving…">Change password</button>'))}
-${program ? section('Restart', 'Projects are offline for a few seconds. Paused ones stay paused.', `<div class="panel">${parts(between(newer(program), `<form method="post" action="/server/restart"><button class="btn${program.installed && program.installed !== program.version ? ' go' : ''}" data-busy="Restarting…">Restart Bunbase</button></form>`))}</div>`) : ''}`,
-    css,
-    true
+    'server',
+    container(`${heading('Server Settings', 'Domains, password and version of this Bunbase')}${notice ? `<div class="pt-12">${note(notice)}</div>` : ''}
+${section('Web server in front', 'Gives projects their domains and HTTPS.', card(...status))}
+${proxy.automatic && !proxy.error && local ? section('Names on this computer', 'They work in browsers on this computer only. Other programs may not know them: the address with the port always works.', card(...names)) : ''}
+${section('Domains', 'Saving restarts the projects whose address changes.', formCard(
+      '/server/save',
+      [
+        row('baseDomain', 'Projects get an address under', input('baseDomain', s.baseDomain, `required ${plain}`), 'With example.com, the project shop gets shop.example.com. Point *.example.com at this server. localhost is for trying it on your own computer.'),
+        row('managerDomain', 'Address of this manager', input('managerDomain', s.managerDomain, `placeholder="bunbase.example.com" ${plain}`)),
+      ],
+      button('Save changes', { variant: 'primary', busy: 'Saving…' }),
+      s.managerDomain ? button('Check HTTPS', { busy: 'Checking…', more: 'formaction="/server/check" formnovalidate' }) : ''
+    ))}
+${section('Password', 'A new password signs out every other browser.', formCard('/server/password', [row('current', 'Current password', passwordInput('current', 'current-password')), row('password', 'New password', passwordInput('password', 'new-password'), 'At least 8 characters.')], button('Change password', { variant: 'primary', busy: 'Saving…' })))}
+${program ? section('Restart', 'Projects are offline for a few seconds. Paused ones stay paused.', card(line(newer(program), post('/server/restart', button('Restart Bunbase', { variant: program.installed && program.installed !== program.version ? 'primary' : 'default', icon: 'refresh', busy: 'Restarting…' }))))) : ''}`),
+    css
   )
 }

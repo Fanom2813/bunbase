@@ -2,6 +2,7 @@
 import { createHmac } from 'node:crypto'
 import { randomBytes, safeEqualBytes } from '../crypto.js'
 import { LOGO_SVG } from '../studio/logo.js'
+import { STYLESHEET } from '../studio/ui.js'
 import { ORG, PROJECT } from '../studio/api.js'
 import { openStudio } from '../studio/release.js'
 import type { StudioPack } from '../studio/pack.js'
@@ -71,7 +72,7 @@ export function startManager(opts: ManagerOptions): RunningManager {
   /** Studio's stylesheet, which our pages use too */
   let css: string | undefined
   void open().then(
-    (p) => (css = p.find(/^assets\/\d+\/index-.*\.css$/)),
+    (p) => (css = p.find(STYLESHEET)),
     (e: Error) => log(`Studio's pages are not available: ${e.message}`)
   )
 
