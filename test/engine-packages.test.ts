@@ -27,10 +27,12 @@ describe('engines installed by the single binary', () => {
     }
   })
 
-  it('pgvector builds are the files in assets', () => {
-    const source = readFileSync('src/node/native/pgvector.ts', 'utf8')
-    for (const t of ['aarch64-apple-darwin', 'aarch64-unknown-linux-gnu', 'x86_64-apple-darwin', 'x86_64-unknown-linux-gnu']) {
-      expect(source).toContain(`'${t}': '${sha256Hex(readFileSync(`assets/pgvector/${t}.tar.gz`))}'`)
+  it('the added extensions are the files in assets', () => {
+    const source = readFileSync('src/node/native/added-extensions.ts', 'utf8')
+    for (const name of ['pgvector', 'index_advisor']) {
+      for (const t of ['aarch64-apple-darwin', 'aarch64-unknown-linux-gnu', 'x86_64-apple-darwin', 'x86_64-unknown-linux-gnu']) {
+        expect(source).toContain(`'${t}': '${sha256Hex(readFileSync(`assets/${name}/${t}.tar.gz`))}'`)
+      }
     }
   })
 })
