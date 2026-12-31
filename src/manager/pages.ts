@@ -61,6 +61,9 @@ export function enterPage(first: boolean, css?: string, next = '/', token = '', 
 /** A project's settings: in Studio, which only opens while the project runs. */
 export const settingsPath = (p: { ref: string; state: State }): string => (p.state === 'running' ? `/project/${p.ref}/settings/general` : `/projects/${p.ref}`)
 
+/** Its end says which one it is. */
+const short = (path: string): string => (path.length > 42 ? `…/${path.split('/').slice(-2).join('/')}` : path)
+
 const act = (p: { ref: string }, what: string): string => `/projects/${p.ref}/${what}`
 const post = (action: string, control: string): string => `<form method="post" action="${action}">${control}</form>`
 
@@ -93,7 +96,7 @@ export function projectsPage(projects: ProjectView[], states: string, css?: stri
   const item = (p: ProjectView): string => {
     const status = STATUS[p.state]
     return `<li class="list-none h-min" data-name="${esc(`${p.name} ${p.ref}`.toLowerCase())}"><div class="group relative text-left bg-surface-100 border rounded-md flex flex-row transition ease-in-out duration-150 cursor-pointer hover:bg-surface-200 hover:border-control h-44 pt-5 pb-0">
-<div class="flex h-full w-full flex-col space-y-2"><div class="w-full flex flex-col gap-y-0.5 px-5"><div class="flex items-center justify-between"><h2 class="text-sm shrink truncate pr-5"><a class="cover" href="${p.state === 'running' ? `/project/${p.ref}` : settingsPath(p)}">${esc(p.name)}</a></h2><div class="relative z-10">${moreMenu(`Project ${p.name} actions`, itemButton('copy', 'Copy project ID', `data-copy="${esc(p.ref)}"`) + itemLink('settings', 'Settings', settingsPath(p)) + actions(p))}</div></div><p class="text-sm text-foreground-lighter truncate">${esc(address(p))}</p></div>
+<div class="flex h-full w-full flex-col space-y-2"><div class="w-full flex flex-col gap-y-0.5 px-5"><div class="flex items-center justify-between"><h2 class="text-sm shrink truncate pr-5"><a class="cover" href="${p.state === 'running' ? `/project/${p.ref}` : settingsPath(p)}">${esc(p.name)}</a></h2><div class="relative z-10">${moreMenu(`Project ${p.name} actions`, itemButton('copy', 'Copy project ID', `data-copy="${esc(p.ref)}"`) + itemLink('settings', 'Settings', settingsPath(p)) + actions(p))}</div></div><p class="text-sm text-foreground-lighter truncate">${esc(address(p))}</p>${p.folder ? `<p class="text-sm text-foreground-lighter truncate" title="${esc(p.folder)}">${esc(short(p.folder))}</p>` : ''}</div>
 ${status ? `<div role="status" class="w-full mt-auto! p-5 flex flex-row gap-x-2 items-center"><div class="shrink-0 w-6 h-6 border rounded-md flex items-center justify-center ${status[2]}">${icon(status[0])}</div><p class="text-xs">${status[1]}</p></div>` : ''}</div></div></li>`
   }
   const create = button('New project', { variant: 'primary', icon: 'plus', href: '/new' })
@@ -158,6 +161,7 @@ ${section('General settings', 'Saving restarts the project, which takes about a 
       [
         row('name', 'Project name', input('name', p.name, 'maxlength="60" required')),
         row('ref', 'Project ID', copyInput('ref', p.ref), 'Reference used in APIs and URLs.'),
+        ...(p.folder ? [row('folder', 'Folder', copyInput('folder', p.folder), 'Its settings, migrations and functions are read from here. Its data is with the other projects.')] : []),
         row('domain', 'Custom domain', input('domain', p.domain, `placeholder="api.example.com" ${plain}`), 'Point it at this server first, with an A record. Leave it empty to use the address below.'),
         row('siteUrl', "Your app's address", input('siteUrl', p.siteUrl, `type="url" placeholder="https://www.example.com" ${plain}`), 'Where links in emails, and sign-ins with Google and others, lead back to.'),
       ],

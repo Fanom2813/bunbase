@@ -1,9 +1,9 @@
 /**
  * The engines that are npm packages, wasm (PGlite) and pgmem. From source and as a package they are ordinary
- * dependencies. The single binary holds none of them: it installs one when it is first needed, into ~/.cache/bunbase.
+ * dependencies. The single binary holds none of them: it installs one when it is first needed, into ~/.bunbase/shared.
  */
+import { shared } from './places.js'
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { randomBytes, sha256Hex } from '../crypto.js'
 
@@ -88,7 +88,7 @@ export const ENGINE_PACKAGES: Record<PackageEngine, { dependencies: Record<strin
 }
 
 const folder = (engine: PackageEngine): string =>
-  join(homedir(), '.cache', 'bunbase', `engine-${engine}-${sha256Hex(ENGINE_PACKAGES[engine].lock).slice(0, 12)}`)
+  shared(`engine-${engine}-${sha256Hex(ENGINE_PACKAGES[engine].lock).slice(0, 12)}`)
 
 /** Whether nothing needs to be downloaded to use it. */
 export const hasEnginePackages = (engine: PackageEngine): boolean => !IS_BINARY || existsSync(folder(engine))

@@ -2,6 +2,7 @@
  * The other commands for a linked project, as the Supabase CLI has them: its functions, secrets, SQL, files and keys.
  * What the project answers is not trusted: names of files stay inside this folder, and text is shown without control characters.
  */
+import { stopAll, stopHere } from './local.js'
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
@@ -287,8 +288,10 @@ export async function genKey(opts: CliOptions): Promise<void> {
   console.log(await jwt.setIssuedAt(now).setExpirationTime(now + seconds).sign(new TextEncoder().encode(opts.jwtSecret)))
 }
 
-/** `bunbase stop`: the one that `bunbase start` runs in this folder. */
+/** `bunbase stop`: this folder's project. `--all`: all of them, and the manager. */
 export async function stop(opts: CliOptions): Promise<void> {
+  if (opts.all) return stopAll()
+  if (await stopHere(opts)) return
   const lock = readServerLock(opts.dir)
   if (!lock) return say('Nothing runs in this folder.')
   const command = Bun.spawnSync(['ps', '-o', 'command=', '-p', String(lock.pid)]).stdout.toString()

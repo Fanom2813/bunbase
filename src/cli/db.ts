@@ -1,4 +1,5 @@
 /** `bunbase db …` and `bunbase inspect`. */
+import { stateDir } from '../node/places.js'
 import { mkdir, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { checkPristine } from '../db/pristine.js'
@@ -147,7 +148,7 @@ export async function dbReset(opts: CliOptions): Promise<void> {
   }
   refuseIfServerRunning(dataDir, 'db reset')
   refuseIfUnshareableServer(opts, 'db reset')
-  const storageDir = opts.storageDir || join(opts.dir, '.bunbase', 'storage')
+  const storageDir = opts.storageDir || join(stateDir(opts.dir), 'storage')
   if (dataDir) await rm(dataDir, { recursive: true, force: true })
   await rm(storageDir, { recursive: true, force: true })
   console.log('  wiped database and storage')

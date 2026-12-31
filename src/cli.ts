@@ -13,6 +13,7 @@ import { config, configPush } from './cli/config.js'
 import { dbArchive, dbDiff, dbPristine, dbPull, dbReset, inspect } from './cli/db.js'
 import { chooseEngine, engineCommand } from './cli/engine.js'
 import { dbPush, init, link, linkedTypes, migration, readLink, unlink } from './cli/link.js'
+import { placeHere, standsAlone, startHere } from './cli/local.js'
 import { manage } from './cli/manager.js'
 import { parseArgs, printHelp, resolveDataDir, type CliOptions } from './cli/options.js'
 import { refuseIfServerRunning, refuseIfUnshareableServer } from './cli/running-server.js'
@@ -116,6 +117,7 @@ async function db(opts: CliOptions): Promise<void> {
 }
 
 async function start(opts: CliOptions): Promise<void> {
+  if (!standsAlone(opts)) return startHere(opts)
   await chooseEngine(opts)
   try {
     await runProject(opts)
@@ -135,14 +137,22 @@ async function seed(opts: CliOptions): Promise<void> {
 
 const COMMANDS: Record<string, Command> = { manager: manage, service, init, link, unlink, migration, config, pull, secrets, projects, stop, seed, start, engine: engineCommand, migrate: runProject, status: runProject, storage: storageSync, db, inspect: (opts) => (opts.positionals[0] === 'db' ? inspectRemote(opts) : inspect(opts)), gen: genTypes, functions, keys }
 
+/** Commands that make the project's database, or choose what it is made with, before its first start. */
+const makesData = ({ command, positionals: [sub] }: CliOptions): boolean =>
+  command === 'migrate' || (command === 'migration' && sub === 'up') || (command === 'db' && (sub === 'reset' || sub === 'import')) || (command === 'engine' && sub === 'install')
+
 async function main(): Promise<void> {
   if (['--version', '-v', 'version'].includes(process.argv[2])) return console.log(BUNBASE_BUILD)
-  const opts = parseArgs(process.argv.slice(2))
+  let opts = parseArgs(process.argv.slice(2))
   if (!Object.hasOwn(COMMANDS, opts.command)) {
     if (isHosted(opts.command)) throw new ConfigError(`"${opts.command}" is about Supabase's hosted service, so Bunbase does not have it. To work on a project: bunbase link <its address>`)
     console.error(`unknown command: ${opts.command}`)
     printHelp()
     process.exit(1)
+  }
+  if (makesData(opts)) {
+    await placeHere(opts)
+    opts = parseArgs(process.argv.slice(2)) // the places may be others now
   }
   await COMMANDS[opts.command](opts)
 }

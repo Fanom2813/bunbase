@@ -4,11 +4,12 @@
  * What was saved wins over `[edge_runtime.secrets]` and `supabase/functions/.env`, so what was done last is what runs; and a
  * name that was deleted stays deleted, even when one of those files still has it (`removed`) until it is set again.
  */
+import { stateDir } from '../node/places.js'
 import { chmodSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { makeOwnFolder } from '../cli/own-secret.js'
 
-const fileOf = (dir: string) => join(dir, '.bunbase', 'function-secrets.json')
+const fileOf = (dir: string) => join(stateDir(dir), 'function-secrets.json')
 
 export interface StoredSecrets {
   set: Record<string, string>

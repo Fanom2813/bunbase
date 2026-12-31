@@ -1,4 +1,5 @@
 /** What was typed: the command, its flags, and the folders they stand for. */
+import { stateDir } from '../node/places.js'
 import { join, resolve } from 'node:path'
 import { parseArgs as parseNodeArgs } from 'node:util'
 import { defaultEngine, engineByName, type EngineName } from '../default-engine.js'
@@ -69,7 +70,10 @@ export interface CliOptions {
   url?: string
   /** `functions deploy --prune`: remove functions the project does not have */
   prune: boolean
-  /** `link --project-ref`: a project of the manager on this computer */
+  /** `start --foreground`: a server of its own in this terminal, without the manager */
+  foreground: boolean
+  storageDirGiven: boolean
+  /** `link|start --project-ref`: a project of the manager on this computer */
   projectRef?: string
   /** `db pull|diff`, `gen types`: ask the linked project, or (`--local`) this folder's own database. Undefined when not said. */
   linked?: boolean
@@ -115,7 +119,7 @@ function parseFlags(args: string[]) {
       linked: { type: 'boolean' }, local: { type: 'boolean' }, 'dry-run': { type: 'boolean' }, yes: { type: 'boolean' }, typescript: { type: 'boolean' },
       schema: { type: 'string' }, status: { type: 'string' }, 'env-file': { type: 'string' }, algorithm: { type: 'string' }, role: { type: 'string' }, sub: { type: 'string' }, 'valid-for': { type: 'string' },
       json: { type: 'boolean' }, reveal: { type: 'boolean' }, recursive: { type: 'boolean' }, all: { type: 'boolean' }, 'data-only': { type: 'boolean' }, 'role-only': { type: 'boolean' },
-      memory: { type: 'boolean' }, force: { type: 'boolean' }, s3: { type: 'boolean' }, prod: { type: 'boolean' }, prune: { type: 'boolean' }, help: { type: 'boolean' },
+      memory: { type: 'boolean' }, force: { type: 'boolean' }, s3: { type: 'boolean' }, prod: { type: 'boolean' }, prune: { type: 'boolean' }, foreground: { type: 'boolean' }, help: { type: 'boolean' },
     },
   })
 }
@@ -152,6 +156,8 @@ export function parseArgs(argv: string[]): CliOptions {
     s3: false,
     url: process.env.BUNBASE_DEPLOY_URL || undefined,
     prune: false,
+    foreground: false,
+    storageDirGiven: false,
     dryRun: false,
     yes: false,
   }
@@ -199,6 +205,8 @@ export function parseArgs(argv: string[]): CliOptions {
   if (values.s3) opts.s3 = true
   if (values.url !== undefined) opts.url = values.url
   if (values.prune) opts.prune = true
+  if (values.foreground) opts.foreground = true
+  opts.storageDirGiven = values['storage-dir'] !== undefined
   if (values['project-ref'] !== undefined) opts.projectRef = values['project-ref']
   if (values.linked || values.local) opts.linked = !values.local
   if (values['dry-run']) opts.dryRun = true
@@ -220,7 +228,7 @@ export function parseArgs(argv: string[]): CliOptions {
     console.error(`--storage must be local or s3, got: ${opts.storage}`)
     process.exit(1)
   }
-  if (!opts.storageDir) opts.storageDir = join(opts.dir, '.bunbase', 'storage')
+  if (!opts.storageDir) opts.storageDir = join(stateDir(opts.dir), 'storage')
   return opts
 }
 
@@ -241,7 +249,7 @@ export function parseArgs(argv: string[]): CliOptions {
 export function resolveDataDir(opts: CliOptions): string | undefined {
   if (opts.memory || opts.databaseUrl || opts.engine === 'pgmem') return undefined
   if (opts.dataDir) return opts.dataDir
-  return join(opts.dir, '.bunbase', opts.engine === 'native' ? 'pgdata' : 'db')
+  return join(stateDir(opts.dir), opts.engine === 'native' ? 'pgdata' : 'db')
 }
 
 /** Where each bucket's files go: its own `storage` in config.toml, else `--storage`. */
@@ -263,9 +271,9 @@ Usage: bunbase [command] [options]
   bunbase    open the manager in the browser: create, pause and delete projects, and give them
              domains. They are kept in ~/.bunbase (BUNBASE_HOME). Takes --port (54320) and --host.
 
-Commands, for one project in a folder of its own:
+Commands, in the folder of a project (its supabase/; the data is kept in ~/.bunbase too):
   init       make the supabase/ folder of a project (link does so too)
-  start      start the server
+  start      start the project in the background; all projects are at the address of the manager
   migrate    apply pending supabase/migrations/*.sql and exit
   status     list applied migrations
   version    print the version of bunbase
@@ -337,9 +345,11 @@ To work on a project that runs somewhere else, as with the Supabase CLI:
 
   gen signing-key, gen bearer-jwt
              a key to sign tokens with; a token for a role, signed with this folder's secret
-  stop       stop what bunbase start runs in this folder
+  stop       stop this folder's project. --all: every project, and Bunbase itself
 
 Options:
+      --foreground      start: a server of its own in this terminal, for a container. No manager; it keeps its
+                        data in <dir>/.bunbase. So do --prod, --memory, --data-dir and --database-url
       --prod            start for real use: on the network, in production mode, with a secret
                         made at the first start and kept in <dir>/.bunbase/jwt-secret
   -p, --port <n>        port to listen on (default 54321; also BUNBASE_PORT/PORT env)

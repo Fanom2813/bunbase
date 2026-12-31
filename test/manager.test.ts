@@ -1,12 +1,13 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseArgs } from '../src/cli/options.js'
 import { enterPage, newPage, projectPage, projectsPage, restartPage, serverPage, type ProjectView } from '../src/manager/pages.js'
 import { hostName, Projects } from '../src/manager/projects.js'
 import { caddyConfig, nginxConfig, nginxHelper, Proxy, type ProxyStatus } from '../src/manager/proxy.js'
-import { startManager, type RunningManager } from '../src/manager/server.js'
+import { cliToken, startManager, type RunningManager } from '../src/manager/server.js'
+import { stateDir } from '../src/node/places.js'
 import { InboxMailer } from '../src/auth/inbox.js'
 import { openStudio } from '../src/studio/release.js'
 import { THEME } from '../src/studio/theme.js'
@@ -316,6 +317,54 @@ describe('manager', () => {
     expect(await (await call('/projects/my-shop')).text()).toContain('Paused')
     await call('/projects/my-shop/resume', {})
     await until('running')
+  })
+
+  it("runs a folder's project with its data here, and takes over what an earlier version kept in the folder", { timeout: 120_000 }, async () => {
+    const cli = (what: string, body: unknown, token = cliToken(projects.settings.secret)) =>
+      fetch(`${manager.url}/cli/${what}`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: JSON.stringify(body) })
+    const folder = realpathSync(mkdtempSync(join(tmpdir(), 'tb-code-')))
+    mkdirSync(join(folder, 'supabase', 'migrations'), { recursive: true })
+    writeFileSync(join(folder, 'supabase', 'migrations', '20260101000000_a.sql'), 'create table a(id int); insert into a values (1);')
+    writeFileSync(join(folder, 'supabase', 'config.toml'), '[auth]\nsite_url = "env(WHERE)"\n')
+    const old = join(folder, '.bunbase')
+    mkdirSync(join(old, 'storage'), { recursive: true })
+    writeFileSync(join(old, 'storage', 'kept'), 'x')
+    writeFileSync(join(old, 'link.json'), '{}')
+
+    expect((await cli('adopt', { folder }, 'wrong')).status).toBe(403)
+    // a server that still runs there keeps its data
+    writeFileSync(join(old, 'server.json'), JSON.stringify({ pid: process.pid }))
+    expect((await (await cli('adopt', { folder, id: 'Code' })).json()).message).toContain('runs already')
+    expect(readFileSync(join(old, 'storage', 'kept'), 'utf8')).toBe('x')
+    rmSync(join(old, 'server.json'))
+    // one made in the browser is not taken without asking for it
+    expect((await (await cli('adopt', { folder, id: 'my-shop' })).json()).message).toContain('--project-ref my-shop')
+
+    const env = { WHERE: 'http://app.test' }
+    expect(await (await cli('adopt', { folder, id: 'Code', start: true, env })).json()).toMatchObject({ ref: 'code', isNew: true, moved: true })
+    await until('running', 'code')
+    expect(await sql('code', 'select * from a')).toEqual([{ id: 1 }])
+    expect(readFileSync(join(projects.dir('code'), '.bunbase', 'storage', 'kept'), 'utf8')).toBe('x')
+    expect([existsSync(join(old, 'storage')), existsSync(join(old, 'link.json')), existsSync(join(old, 'pgdata')), existsSync(join(old, 'db'))]).toEqual([false, true, false, false])
+    const home0 = process.env.BUNBASE_HOME
+    process.env.BUNBASE_HOME = home
+    expect(stateDir(folder)).toBe(join(projects.dir('code'), '.bunbase'))
+    if (home0 === undefined) delete process.env.BUNBASE_HOME
+    else process.env.BUNBASE_HOME = home0
+    expect(await (await call('/')).text()).toContain(folder.split('/').at(-1)!)
+
+    // the same again changes nothing; a folder that was moved is the same project
+    expect(await (await cli('adopt', { folder, id: 'Code', start: true, env })).json()).toMatchObject({ ref: 'code', isNew: false, was: 'running', changed: false })
+    expect((await (await cli('stop', { ref: 'code' })).json()).state).toBe('paused')
+    renameSync(folder, `${folder}-2`)
+    expect(await (await cli('adopt', { folder: `${folder}-2`, id: 'Code', start: true, env })).json()).toMatchObject({ ref: 'code', isNew: false })
+    await until('running', 'code')
+    expect(await sql('code', 'select * from a')).toEqual([{ id: 1 }])
+
+    // deleting it deletes the data, never the code
+    await call('/projects/code/delete', { confirm: 'code' })
+    expect(existsSync(projects.dir('code'))).toBe(false)
+    expect(existsSync(join(`${folder}-2`, 'supabase', 'config.toml'))).toBe(true)
   })
 
   it('deletes only when the name is typed', { timeout: 60_000 }, async () => {

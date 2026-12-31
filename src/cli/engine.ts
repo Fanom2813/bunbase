@@ -1,4 +1,5 @@
 /** Which database engine a project uses: asked at its first start, or set with `bunbase engine install`, and kept in .bunbase/engine. */
+import { stateDir } from '../node/places.js'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { engineByName, nativeSupported, type EngineName } from '../default-engine.js'
@@ -8,7 +9,7 @@ import { ensurePostgres } from '../node/native/engine.js'
 import type { CliOptions } from './options.js'
 import { makeOwnFolder } from './own-secret.js'
 
-const choiceFile = (dir: string): string => join(dir, '.bunbase', 'engine')
+const choiceFile = (dir: string): string => join(stateDir(dir), 'engine')
 /** Where each engine keeps a project's data (pgmem keeps none). */
 const DATA = { native: 'pgdata', wasm: 'db' } as const
 
@@ -33,6 +34,10 @@ async function installAndKeep(dir: string, engine: EngineName): Promise<void> {
   const log = (m: string) => console.log(`  ${m}`)
   if (engine === 'native') await ensurePostgres(undefined, undefined, log)
   else await installEnginePackages(engine, log)
+  writeEngineChoice(dir, engine)
+}
+
+export function writeEngineChoice(dir: string, engine: EngineName): void {
   makeOwnFolder(dir)
   writeFileSync(choiceFile(dir), `${nameOf(engine)}\n`)
 }
@@ -41,7 +46,7 @@ async function installAndKeep(dir: string, engine: EngineName): Promise<void> {
 export async function chooseEngine(opts: CliOptions): Promise<void> {
   if (!opts.engineIsDefault || opts.memory || opts.databaseUrl) return
   if (!process.stdin.isTTY || !process.stdout.isTTY || process.env.CI || process.env.NODE_ENV === 'production') return
-  if (existsSync(join(opts.dir, '.bunbase', DATA.native))) return // it has been using native
+  if (existsSync(join(stateDir(opts.dir), DATA.native))) return // it has been using native
   const choices = CHOICES.filter((c) => c.engine !== 'native' || nativeSupported(process))
   console.log('\n  Which database engine should this project use?\n')
   choices.forEach((c, i) => console.log(`    ${i + 1}  ${c.name.padEnd(7)} ${c.about}`))
@@ -73,7 +78,7 @@ export async function engineCommand(opts: CliOptions): Promise<void> {
   await installAndKeep(opts.dir, engine)
   console.log(`  ${nameOf(engine)} is ${ready ? 'already here' : 'ready'}; ${opts.dir} uses it from the next start`)
   const other = engine === 'native' ? 'wasm' : 'native'
-  if (existsSync(join(opts.dir, '.bunbase', DATA[other]))) {
+  if (existsSync(join(stateDir(opts.dir), DATA[other]))) {
     console.log(`  \u26a0 the data this project has in the ${other} engine stays there: it is not moved, and not deleted`)
   }
 }

@@ -20,6 +20,7 @@
  * stale one (from a crash) is detected by checking the pid, so it can never wedge a
  * project permanently.
  */
+import { stateDir } from './places.js'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -36,7 +37,7 @@ export interface ServerLock {
 }
 
 function lockPath(projectDir: string): string {
-  return join(projectDir, '.bunbase', 'server.json')
+  return join(stateDir(projectDir), 'server.json')
 }
 
 /** Record that this process is serving `projectDir`. Best-effort: never throws. */

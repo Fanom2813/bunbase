@@ -2,6 +2,7 @@
  * `bunbase config push` and `config pull`: which settings go between a folder and the project it is linked to, what differs,
  * and how a running project takes new ones. It writes them into its own config.toml and starts again with them.
  */
+import { stateDir } from './places.js'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -121,7 +122,7 @@ function withoutOverrides(stored: Stored, settings: Setting[]): Stored {
 }
 
 const configPath = (dir: string) => join(dir, 'supabase', 'config.toml')
-const beforePath = (dir: string) => join(dir, '.bunbase', 'config-before.json')
+const beforePath = (dir: string) => join(stateDir(dir), 'config-before.json')
 const readOr = (file: string) => (existsSync(file) ? readFileSync(file, 'utf8') : null)
 
 function replaceFile(file: string, text: string | null, mode?: number): void {

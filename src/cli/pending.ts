@@ -3,6 +3,7 @@
  * and a `config.toml` change that was never pushed. Neither is applied by itself (on Supabase these need
  * `migration up` / `db push` and `stop` + `start`), so they are said out loud instead of staying silent.
  */
+import { stateDir } from '../node/places.js'
 import { existsSync, mkdirSync, readFileSync, watch, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { loadProjectConfig } from '../node/load-config.js'
@@ -33,12 +34,12 @@ export function configFingerprint(dir: string): string {
   }
 }
 
-const seenFile = (dir: string) => join(dir, '.bunbase', 'config-at-start')
+const seenFile = (dir: string) => join(stateDir(dir), 'config-at-start')
 
 /** The server says what it started with, so `bunbase status` can compare it with the file as it is now. */
 export function rememberConfig(dir: string): void {
   try {
-    mkdirSync(join(dir, '.bunbase'), { recursive: true })
+    mkdirSync(stateDir(dir), { recursive: true })
     writeFileSync(seenFile(dir), configFingerprint(dir))
   } catch {
     // a read-only folder only loses the hint
@@ -56,7 +57,7 @@ export function configChanged(dir: string): boolean {
   }
 }
 
-export const CONFIG_CHANGED_TEXT = 'config.toml has changes the running project does not have: run `bunbase config push` (or restart `bunbase start`)'
+export const CONFIG_CHANGED_TEXT = 'config.toml has changes the running project does not have: run `bunbase config push` (or `bunbase stop`, then `bunbase start`)'
 
 /** Says it once per change, while serving, when files in supabase/ were edited and nobody applied them. */
 export function watchForgotten(dir: string, applied: () => Promise<{ name: string | null; version: string }[]>, say: (text: string) => void): void {

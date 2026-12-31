@@ -14,6 +14,7 @@
  * the cluster, loads roles and data, and stops; the next `bunbase start` opens it
  * like any existing database.
  */
+import { stateDir } from '../places.js'
 import { cp, mkdir, mkdtemp, readdir, rename, rm, stat } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -33,7 +34,7 @@ async function run(cmd: string, args: string[]): Promise<{ stdout: string }> {
 export const DUMP_FORMAT = 'bunbase-dump'
 export const DUMP_VERSION = 1
 /** Where `bunbase start` looks for an archive to restore before it opens the database (relative to --dir). */
-export const RESTORE_FILE = join('.bunbase', 'restore.tar.gz')
+export const restoreFileOf = (dir: string): string => join(stateDir(dir), 'restore.tar.gz')
 
 export interface DumpManifest {
   format: typeof DUMP_FORMAT

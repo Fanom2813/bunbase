@@ -29,7 +29,7 @@ trap 'exit 130' INT TERM
 mkdir -p "$work/p/supabase"; cp -R "$here/project/." "$work/p/supabase/"
 pin() { local cores=$1; shift; if [ -n "$cores" ]; then exec taskset -c "$cores" "$@"; else exec "$@"; fi; }
 # shellcheck disable=SC2086 # the command may have arguments
-(cd "$work/p" && pin "${SERVER_CORES:-}" $bunbase start --port "$port") > "$work/server.log" 2>&1 < /dev/null &
+(cd "$work/p" && export BUNBASE_FOREGROUND=1 && pin "${SERVER_CORES:-}" $bunbase start --port "$port") > "$work/server.log" 2>&1 < /dev/null &
 server=$!
 for _ in $(seq 200); do curl -sf -o /dev/null "$url/auth/v1/health" && break; kill -0 "$server" 2> /dev/null || break; sleep 0.3; done
 curl -sf -o /dev/null "$url/auth/v1/health" || { echo "the server did not start:" >&2; tail -20 "$work/server.log" >&2; exit 1; }

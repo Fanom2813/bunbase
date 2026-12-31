@@ -4,9 +4,9 @@ Anything not listed here works as in Supabase.
 
 ## Bunbase only
 
-- `bunbase start [-p 54321]`: serves the folder's project in one process (API, Studio, database). Applies pending migrations first, then prints the keys.
+- `bunbase start [-p 54321]`: runs the folder's project in the background (API, Studio, database), with its data in `~/.bunbase`. Applies pending migrations first, then prints the keys. See [projects](projects.md#a-project-with-its-code-in-a-folder).
 - `bunbase migrate`: apply pending migrations and exit. `bunbase status`: applied migrations, plus a warning for unapplied migrations or unpushed `config.toml` changes.
-- `bunbase stop`: stops what `start` runs in this folder.
+- `bunbase stop`: stops this folder's project. `--all` stops every project and Bunbase itself.
 - `bunbase engine` / `bunbase engine install native|wasm|memory`: show or choose the engine (see [getting-started](getting-started.md)).
 - `bunbase keys` prints publishable, secret, anon and service_role keys. `bunbase keys --s3` prints the S3 keys.
 - `bunbase gen types --all`: types for every schema (`--schema a,b` for some; default: the schemas the API exposes).
@@ -19,7 +19,7 @@ Anything not listed here works as in Supabase.
 - `bunbase functions deploy --url <server>` with `BUNBASE_DEPLOY_TOKEN` set, for a server that is not linked. `--prune` removes functions the project lacks.
 
 ```
-bunbase start --prod                    # network, production mode, own secret kept in .bunbase/jwt-secret
+bunbase start --prod                    # network, production mode, own secret; all of it in the folder's .bunbase
 bunbase start --engine wasm --memory    # in memory, PGlite, nothing kept
 bunbase start --database-url postgres://user:pass@db:5432/app
 ```
@@ -53,7 +53,7 @@ The warnings are printed once per change, while serving:
 
 ```
 warning: 2 migrations are not applied yet (...): run `bunbase migrate` (`bunbase db push` for a linked project)
-warning: config.toml has changes the running project does not have: run `bunbase config push` (or restart `bunbase start`)
+warning: config.toml has changes the running project does not have: run `bunbase config push` (or `bunbase stop`, then `bunbase start`)
 ```
 
 ## Config and migrations on a linked project

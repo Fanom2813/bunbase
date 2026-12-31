@@ -6,6 +6,9 @@ import { join } from 'node:path'
 // Many tests start a server or a database. A test that needs longer says so itself.
 setDefaultTimeout(60_000)
 
+// `bunbase start` in a test serves by itself, not through the manager of whoever runs the tests.
+process.env.BUNBASE_FOREGROUND = '1'
+
 // Each test file, and every process it starts, gets its own temp folder that is
 // deleted afterwards. A full run would otherwise leave gigabytes of databases.
 // The name is short because a Unix socket path may not exceed about 104 characters.

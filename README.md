@@ -41,6 +41,8 @@ bunbase start
 > [!CAUTION]
 > Bunbase is not on npm. The npm package called `bunbase` is an unrelated project: don't install it.
 
+It runs in the background, with its data in `~/.bunbase`; the folder keeps only your code. `bunbase` opens all your projects in the browser.
+
 The API is now on `http://127.0.0.1:54321` and Studio on `http://127.0.0.1:54323`. The start prints your keys. In development
 they are the Supabase CLI's well-known local keys, the same on every machine. Use them with the ordinary client:
 
@@ -62,8 +64,9 @@ supabase
 ## Commands
 
 ```
-bunbase start            # start the server; applies new migrations first
-bunbase start --prod     # the same, for a real server
+bunbase                  # all projects, in the browser
+bunbase start            # start this folder's project; applies new migrations first
+bunbase stop             # stop it (--all: every project)
 bunbase engine install   # choose the database engine: native, wasm or memory
 bunbase migrate          # apply new migrations and exit
 bunbase status           # list applied migrations
@@ -86,9 +89,8 @@ ORMs; Studio shows all of it with your project's own values under **Connect**.
 
 ## Database engines
 
-The first `bunbase start` in a project asks which engine to use, downloads it and remembers the answer. To choose without being
-asked, or to change it later: `bunbase engine install native` (or `wasm`, `memory`). Where nobody can answer, as on a server, it is
-`native` on macOS and Linux.
+A project uses `native` on macOS and Linux. To choose another: `bunbase start --engine wasm` the first time, or
+`bunbase engine install wasm` (or `native`, `memory`) later.
 
 | Engine | What it is | Use it for |
 |---|---|---|
@@ -120,8 +122,8 @@ sudo install bunbase-linux-x64 /usr/local/bin/bunbase
 bun install -g https://github.com/Fanom2813/bunbase/releases/latest/download/bunbase.tgz
 ```
 
-For several projects, run `bunbase` and create them in the browser: see [Projects](docs/projects.md). For one, in your project's folder,
-and not as root (PostgreSQL refuses that):
+Create your projects in the browser: see [Projects](docs/projects.md). For a container, one project can also run by itself, with its
+data in its folder (not as root, PostgreSQL refuses that):
 
 ```bash
 bunbase start --prod

@@ -7,6 +7,7 @@ import { Proxy } from '../manager/proxy.js'
 import { startManager } from '../manager/server.js'
 import { ConfigError } from '../node/config-toml.js'
 import { ensurePostgres } from '../node/native/engine.js'
+import { removeOldCache } from '../node/places.js'
 import { findAvailablePort } from '../node/server.js'
 import { isNetworkExposed } from '../security.js'
 import { BUNBASE_BUILD, BUNBASE_VERSION } from '../types.js'
@@ -56,7 +57,7 @@ function openBrowser(url: string, page?: string): void {
 }
 
 /** The manager that runs for this home already, asked at its address: a number in a file proves nothing. */
-async function runningManager(file: string): Promise<string | undefined> {
+export async function runningManager(file: string): Promise<string | undefined> {
   if (!existsSync(file)) return undefined
   const url = readFileSync(file, 'utf8').trim()
   const res = await fetch(new URL('/health', url), { signal: AbortSignal.timeout(2000) }).catch(() => null)
@@ -80,7 +81,8 @@ export async function manage(opts: CliOptions): Promise<void> {
   if (port === null) throw new ConfigError(`port ${opts.port} is in use: choose another with --port <n>`)
 
   const proxy = new Proxy({ home, log })
-  const program = { version: BUNBASE_BUILD, installed: installedVersion(), restart: () => void stop(true) }
+  const program = { version: BUNBASE_BUILD, installed: installedVersion(), restart: () => void stop(true), quit: () => void stop(false) }
+  removeOldCache()
   const manager = startManager({ port, host: opts.host, projects, proxy, log, program })
   const first = !projects.settings.password
   // (with a password set, the link for the first one leads to the login)

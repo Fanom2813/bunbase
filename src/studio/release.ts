@@ -6,9 +6,9 @@
  * official container image; `api.ts` does the server's work. Changes made here:
  * Bunbase's name, logo and orange (theme.ts) in place of Supabase's, its license added, and files nothing uses left out.
  */
+import { shared } from '../node/places.js'
 import { existsSync } from 'node:fs'
 import { mkdir, readdir, rename, rm } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { sha256Hex } from '../crypto.js'
 import { CONNECT_MODULE, CONNECT_REPLACED } from './connect.js'
@@ -221,8 +221,8 @@ export async function openStudio(log: (m: string) => void = () => {}): Promise<S
   if (embedded) return StudioPack.open(embedded)
   const shipped = join(import.meta.dirname, 'studio.pack')
   if (existsSync(shipped)) return StudioPack.open(Bun.file(shipped))
-  const cache = join(homedir(), '.cache', 'bunbase')
-  const cached = join(cache, PACK_NAME)
+  const cached = shared(PACK_NAME)
+  const cache = dirname(cached)
   if (!existsSync(cached)) {
     await buildStudioPack(cached, { quality: 5, log })
     // earlier releases of this same file

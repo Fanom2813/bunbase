@@ -1,5 +1,6 @@
 /** The manager's web server: login, its pages, and one Studio for all projects. */
 import { createHmac } from 'node:crypto'
+import { join } from 'node:path'
 import { randomBytes, safeEqualBytes } from '../crypto.js'
 import { LOGO_SVG } from '../studio/logo.js'
 import { STYLESHEET } from '../studio/ui.js'
@@ -8,7 +9,8 @@ import { openStudio } from '../studio/release.js'
 import type { StudioPack } from '../studio/pack.js'
 import { isCrossOrigin, isLoopback, SECURITY, studioPages } from '../studio/server.js'
 import { enterPage, newPage, projectPage, projectsPage, restartPage, serverPage, settingsPath, type Notice, type ProjectView } from './pages.js'
-import { hostName, isLocalName, ManagerError, type Project, type Projects } from './projects.js'
+import { ConfigError } from '../node/config-toml.js'
+import { hostName, isLocalName, ManagerError, type Folder, type Project, type Projects } from './projects.js'
 import { checkAddress, type Proxy, type Site } from './proxy.js'
 
 const COOKIE = 'bunbase_session'
@@ -42,6 +44,8 @@ export interface Program {
   installed(): Promise<string | undefined>
   /** closes everything, and starts again at the same port */
   restart(): void
+  /** closes everything */
+  quit(): void
 }
 
 export interface RunningManager {
@@ -55,6 +59,9 @@ export interface RunningManager {
 const redirect = (to: string, headers: Record<string, string> = {}): Response => new Response(null, { status: 303, headers: { location: to, ...headers } })
 /** Only a path of ours: a link must not lead away after the login. */
 const ownPath = (p: string | null): string => (p && /^\/(?![/\\])[\w\-./]*$/.test(p) ? p : '/')
+
+/** What the command line shows instead of a password. */
+export const cliToken = (secret: string): string => createHmac('sha256', secret).update('command line').digest('hex')
 
 export function startManager(opts: ManagerOptions): RunningManager {
   const { projects, proxy } = opts
@@ -402,6 +409,8 @@ export function startManager(opts: ManagerOptions): RunningManager {
     // (Studio's files are public, and the login page uses its stylesheet and fonts)
     if (req.method === 'GET' && /^\/assets\/(?:\w+\/)*[\w.-]+\.(woff2|css)$/.test(path)) return studio(req, url)
 
+    if (path.startsWith('/cli/')) return commandLine(req, path.slice('/cli/'.length))
+
     const post = req.method === 'POST' && !path.startsWith('/api/')
     const form = new Map<string, string>()
     if (post) {
@@ -480,6 +489,41 @@ export function startManager(opts: ManagerOptions): RunningManager {
     const ref = /^\/project\/([^/]+)/.exec(path)?.[1]
     if (ref && projects.state(ref).state !== 'running') return redirect(projects.get(ref) ? `/projects/${ref}` : '/')
     return studio(req, url)
+  }
+
+  /** `bunbase start` and `stop` in a folder. They prove with the manager's secret that they are this user's. */
+  const busy = new Map<string, Promise<void>>()
+  async function commandLine(req: Request, what: string): Promise<Response> {
+    const given = req.headers.get('authorization')?.slice('Bearer '.length) ?? ''
+    if (req.method !== 'POST' || !safeEqualBytes(Buffer.from(given), Buffer.from(cliToken(settings.secret)))) return Response.json({ message: 'Not allowed' }, { status: 403 })
+    const body = (await req.json()) as { ref?: string; start?: boolean } & Folder
+    const say = (p: Project, more = {}) => Response.json({ ref: p.ref, name: p.name, port: p.port, ...projects.state(p.ref), busy: busy.has(p.ref), log: join(projects.dir(p.ref), '.bunbase', 'server.log'), url: projects.apiUrl(p), ...more })
+    try {
+      if (what === 'adopt') {
+        const { project: p, isNew, changed, moved } = projects.adopt(body)
+        const was = projects.state(p.ref).state
+        if (body.start) {
+          const turn = changed && was === 'running' ? projects.restart(p.ref) : was !== 'running' ? projects.resume(p.ref) : undefined
+          if (turn) {
+            busy.set(p.ref, turn)
+            void turn.finally(() => busy.get(p.ref) === turn && busy.delete(p.ref))
+          }
+        }
+        await connect()
+        return say(p, { isNew, moved, was, changed })
+      }
+      if (what === 'quit' && opts.program) {
+        setTimeout(opts.program.quit, 100)
+        return Response.json({})
+      }
+      const p = projects.get(body.ref ?? '')
+      if (!p) throw new ManagerError('There is no such project.')
+      if (what === 'stop') await projects.pause(p.ref)
+      return say(p)
+    } catch (e) {
+      if (!(e instanceof ManagerError || e instanceof ConfigError)) throw e
+      return Response.json({ message: e.message }, { status: 400 })
+    }
   }
 
   const server = Bun.serve({

@@ -2,17 +2,18 @@
  * The secret `bunbase start --prod` makes for a project: written once to .bunbase/jwt-secret and used from then on by
  * every command, so the API keys stay the same after a restart. A secret given by flag or environment goes before it.
  */
+import { stateDir } from '../node/places.js'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { randomBytes } from '../crypto.js'
 import { ConfigError } from '../node/config-toml.js'
-import { RESTORE_FILE } from '../node/native/dump.js'
+import { restoreFileOf } from '../node/native/dump.js'
 
-const secretFile = (dir: string): string => join(dir, '.bunbase', 'jwt-secret')
+const secretFile = (dir: string): string => join(stateDir(dir), 'jwt-secret')
 
 /** Make the project's .bunbase folder, kept out of git: neither the secret nor the data belongs there. */
 export function makeOwnFolder(dir: string): void {
-  const ignore = join(dir, '.bunbase', '.gitignore')
+  const ignore = join(stateDir(dir), '.gitignore')
   mkdirSync(dirname(ignore), { recursive: true })
   if (!existsSync(ignore)) writeFileSync(ignore, '*\n')
 }
@@ -33,7 +34,7 @@ export function readOwnSecret(dir: string): string | undefined {
  */
 export function createOwnSecret(dir: string, dataDir: string): string {
   const file = secretFile(dir)
-  const hasData = (existsSync(dataDir) && readdirSync(dataDir).length > 0) || existsSync(join(dir, RESTORE_FILE))
+  const hasData = (existsSync(dataDir) && readdirSync(dataDir).length > 0) || existsSync(restoreFileOf(dir))
   if (hasData) {
     throw new ConfigError(
       `This project already has data, but no secret of its own yet.\n` +

@@ -114,7 +114,7 @@ before SMTP and Resend. Not given a provider, mail goes to the dev inbox and a t
 |---|---|
 | Studio (Sign In / Providers) or the admin API: signups, autoconfirm, OTP length and expiry, `max_frequency`s, phone on/off, Twilio credentials, test numbers, disabled providers | At once, with no restart. Saved in `auth.config`, so it survives restarts and overrides config.toml. |
 | Twilio credentials changed in Studio or in the environment | At the next text. |
-| config.toml `[auth]` edits | Not by themselves. Run `bunbase config push` (it writes the file and starts the project again) or restart `bunbase start`. `bunbase status` says when a change is not pushed. |
+| config.toml `[auth]` edits | Not by themselves. Run `bunbase config push` (it writes the file and starts the project again) or `bunbase stop`, then `bunbase start`. `bunbase status` says when a change is not pushed. |
 | Mail transport, SMS sender, hooks, JWT secret, `signing_keys_path`, `BUNBASE_*` / `GOTRUE_*` env | At start only. Restart. |
 
 ## Not supported

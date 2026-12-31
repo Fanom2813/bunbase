@@ -1,18 +1,25 @@
 /**
  * The projects of this server. Each has a folder of its own under the manager's home, and runs as a Bunbase of its own
  * (`bunbase start`), so it has its own database, files, users, keys and CPU core, and a crash stays in one project.
+ * One that was started from a folder of the user's (`bunbase start` there) reads its settings, migrations and functions from that
+ * folder; its data is here like everybody's.
  * Apps talk to that process directly: the manager only starts, watches and stops it.
  */
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
-import { createOwnSecret } from '../cli/own-secret.js'
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { basename, join } from 'node:path'
+import { readEngineChoice, writeEngineChoice } from '../cli/engine.js'
+import { createOwnSecret, makeOwnFolder, readOwnSecret } from '../cli/own-secret.js'
 import { randomBytes } from '../crypto.js'
 import { defaultEngine, nativeSupported, type EngineName } from '../default-engine.js'
 import { IS_BINARY } from '../node/engine-packages.js'
+import { startedWith, startEnvFile } from '../node/config-toml.js'
+import { forgetPlaces, realFolder } from '../node/places.js'
 import { findAvailablePort } from '../node/server.js'
 import { readServerLock } from '../node/server-lock.js'
 import { deriveApiKeys } from '../jwt.js'
+import { DEFAULT_JWT_SECRET } from '../types.js'
+
+export { managerHome } from '../node/places.js'
 
 export interface Project {
   /** its name in addresses: the subdomain, the folder, Studio's URL */
@@ -27,6 +34,22 @@ export interface Project {
   siteUrl?: string
   /** the database engine this project was made with; the manager's own default for one made before this was asked */
   engine?: EngineName
+  /** where its supabase/ folder is, for one that was started from a folder of the user's; else that is with its data */
+  folder?: string
+}
+
+/** What `bunbase start` in a folder says about it. */
+export interface Folder {
+  folder: string
+  /** `project_id` in its config.toml */
+  id?: string
+  port?: number
+  engine?: EngineName
+  secret?: string
+  /** variables of the terminal it was started in, which its settings name */
+  env?: Record<string, string>
+  /** a project of the manager's that this folder is the code of */
+  ref?: string
 }
 
 export interface Settings {
@@ -62,6 +85,8 @@ interface Running {
 }
 
 const FIRST_PORT = 54400
+/** as the Supabase CLI's, for a project started from its folder */
+const FIRST_FOLDER_PORT = 54321
 const RESERVED = new Set(['api', 'www', 'mail', 'admin', 'bunbase', 'studio', 'new', 'default', 'localhost'])
 
 /** Names under .localhost always mean this computer: they get plain HTTP, and no certificate. */
@@ -79,7 +104,7 @@ export function hostName(input: string): string {
 
 /** Settings of one project that must not reach the others through the manager's own environment. */
 const NOT_PASSED_ON =
-  /^(PORT|HOST|DATABASE_URL|API_EXTERNAL_URL|GOTRUE_.*|SUPABASE_.*|S3_.*|BUNBASE_(PORT|ENGINE|DATABASE_URL|JWT_.*|SITE_URL|API_EXTERNAL_URL|URI_ALLOW_LIST|STORAGE.*|S3_.*|DEPLOY_.*|PROJECT_.*|BEHIND_PROXY|HOME))$/
+  /^(PORT|HOST|DATABASE_URL|API_EXTERNAL_URL|GOTRUE_.*|SUPABASE_.*|S3_.*|BUNBASE_(PORT|ENGINE|DATABASE_URL|JWT_.*|SITE_URL|API_EXTERNAL_URL|URI_ALLOW_LIST|STORAGE.*|S3_.*|DEPLOY_.*|PROJECT_.*|BEHIND_PROXY))$/
 
 /** Stop process `pid` if its command line has `mark` in it: the number may belong to another program by now. */
 export async function stopProcess(pid: number, mark: string, signal: NodeJS.Signals): Promise<void> {
@@ -87,6 +112,50 @@ export async function stopProcess(pid: number, mark: string, signal: NodeJS.Sign
   if (!isIt()) return
   process.kill(pid, signal)
   for (let i = 0; i < 200 && isIt(); i++) await Bun.sleep(100)
+}
+
+/** A name as it goes into addresses. */
+const refOf = (name: string): string =>
+  name.normalize('NFKD').toLowerCase().replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/, '') || 'project'
+
+const OWN_DATA = ['pgdata', 'db', 'storage']
+
+/** Whether there is any file in it. */
+const hasCode = (dir: string): boolean => existsSync(dir) && readdirSync(dir, { recursive: true, withFileTypes: true }).some((e) => e.isFile())
+
+/** Bring what an earlier version kept in the project's folder here. Only the link to another server stays there. */
+function moveData(from: string, to: string): boolean {
+  const names = existsSync(from) ? readdirSync(from).filter((n) => !['link.json', '.gitignore', 'server.json', 'server.log'].includes(n)) : []
+  if (!names.length) return false
+  const pidFile = join(from, 'pgdata', 'postmaster.pid')
+  const pids = [join(from, 'server.json'), pidFile].filter((f) => existsSync(f)).map((f) => (f === pidFile ? parseInt(readFileSync(f, 'utf8'), 10) : (JSON.parse(readFileSync(f, 'utf8')) as { pid: number }).pid))
+  for (const pid of pids) {
+    let alive = pid > 0
+    try {
+      process.kill(pid, 0)
+    } catch (e) {
+      alive = (e as { code?: string }).code === 'EPERM'
+    }
+    if (alive) throw new ManagerError(`This folder's project runs already, with its data still in the folder (process ${pid}). Stop it (bunbase stop), then start it: its data then moves to the other projects'.`)
+  }
+  mkdirSync(join(to, '..'), { recursive: true })
+  const part = `${to}.part`
+  rmSync(part, { recursive: true, force: true })
+  mkdirSync(part, { mode: 0o700 })
+  try {
+    for (const n of names) renameSync(join(from, n), join(part, n))
+  } catch (e) {
+    for (const n of names) if (existsSync(join(part, n))) renameSync(join(part, n), join(from, n))
+    if ((e as { code?: string }).code !== 'EXDEV') throw e
+    // another disk: all of it is copied before anything is removed
+    for (const n of names) cpSync(join(from, n), join(part, n), { recursive: true, preserveTimestamps: true, verbatimSymlinks: true })
+    renameSync(part, to)
+    for (const n of names) rmSync(join(from, n), { recursive: true, force: true })
+  }
+  if (existsSync(part)) renameSync(part, to)
+  for (const n of ['server.json', 'server.log']) rmSync(join(from, n), { force: true })
+  if (!existsSync(join(from, 'link.json'))) rmSync(from, { recursive: true, force: true })
+  return true
 }
 
 export class Projects {
@@ -110,6 +179,7 @@ export class Projects {
     this.settings = existsSync(this.file)
       ? (JSON.parse(readFileSync(this.file, 'utf8')) as Settings)
       : { secret: randomBytes(32).toHex(), baseDomain: 'localhost', projects: [] }
+    if (!existsSync(this.file)) this.save() // (the command line signs its requests with the secret)
   }
 
   private get file(): string {
@@ -131,8 +201,14 @@ export class Projects {
     return this.settings.projects.find((p) => p.ref === ref)
   }
 
+  /** Where it keeps its data. */
   dir(ref: string): string {
     return join(this.home, 'projects', ref)
+  }
+
+  /** Where its supabase/ folder is. */
+  codeDir(ref: string): string {
+    return this.get(ref)?.folder ?? this.dir(ref)
   }
 
   state(ref: string): { state: State; error?: string } {
@@ -162,7 +238,8 @@ export class Projects {
   }
 
   async serviceKey(ref: string): Promise<string> {
-    const secret = readFileSync(join(this.dir(ref), '.bunbase', 'jwt-secret'), 'utf8').trim()
+    // (one started from its folder has the well-known local keys, as with the Supabase CLI, unless it was given a secret)
+    const secret = readOwnSecret(this.dir(ref)) ?? DEFAULT_JWT_SECRET
     return (await deriveApiKeys(secret, 'deterministic')).serviceRoleKey
   }
 
@@ -184,10 +261,7 @@ export class Projects {
     const name = input.trim()
     if (!name) throw new ManagerError('Give the project a name.')
     if (name.length > 60) throw new ManagerError('A name can have 60 characters at most.')
-    const base =
-      name.normalize('NFKD').toLowerCase().replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/, '') || 'project'
-    let ref = base
-    for (let n = 2; RESERVED.has(ref) || this.get(ref) || existsSync(this.dir(ref)) || this.isTaken(`${ref}.${this.settings.baseDomain}`); n++) ref = `${base}-${n}`
+    const ref = this.freeRef(refOf(name))
     const dir = this.dir(ref)
     mkdirSync(join(dir, 'supabase', 'migrations'), { recursive: true })
     createOwnSecret(dir, join(dir, '.bunbase', 'pgdata'))
@@ -196,6 +270,70 @@ export class Projects {
     this.save()
     void this.start(ref)
     return project
+  }
+
+  private freeRef(base: string): string {
+    let ref = base
+    for (let n = 2; RESERVED.has(ref) || this.get(ref) || existsSync(this.dir(ref)) || this.isTaken(`${ref}.${this.settings.baseDomain}`); n++) ref = `${base}-${n}`
+    return ref
+  }
+
+  /** The project whose code is in this folder: made at the first time, with the data an earlier version kept in the folder. */
+  adopt(from: Folder): { project: Project; isNew: boolean; changed: boolean; moved: boolean } {
+    const folder = realFolder(from.folder)
+    if (!statSync(folder, { throwIfNoEntry: false })?.isDirectory()) throw new ManagerError(`${from.folder} is not a folder.`)
+    const base = refOf(from.id || basename(folder))
+    const all = this.settings.projects
+    let p = all.find((o) => o.folder === folder || (!o.folder && realFolder(this.dir(o.ref)) === folder))
+    if (p && from.ref && p.ref !== from.ref) throw new ManagerError(`This folder is the project ${p.ref} already.`)
+    let isNew = false
+    let moved = false
+    if (!p) {
+      const old = join(folder, '.bunbase')
+      const there = this.get(from.ref ?? base)
+      if (from.ref && !there) throw new ManagerError(`There is no project ${from.ref} on this computer.`)
+      if (there && !there.folder) {
+        // made in the browser: only when asked for is it this folder's, as it may hold something else
+        if (!from.ref) {
+          throw new ManagerError(
+            `There is a project "${there.ref}" already, which was made in the browser.\n    To use it for this folder: bunbase start --project-ref ${there.ref}\n    To make another: set another project_id in supabase/config.toml`
+          )
+        }
+        if (OWN_DATA.some((d) => existsSync(join(old, d)))) throw new ManagerError(`This folder has a database of its own (${old}), and so has the project ${there.ref}. Delete one of them first.`)
+        if (hasCode(join(this.dir(there.ref), 'supabase'))) throw new ManagerError(`The project ${there.ref} has settings, migrations or functions of its own. Get them into this folder first: bunbase link --project-ref ${there.ref}, then bunbase pull`)
+        p = there
+      } else if (there?.folder && !existsSync(there.folder)) {
+        p = there // the folder was moved
+      } else if (from.ref) {
+        throw new ManagerError(`The project ${from.ref} belongs to ${there!.folder}.`)
+      } else {
+        const ref = this.freeRef(base)
+        moved = moveData(old, join(this.dir(ref), '.bunbase'))
+        makeOwnFolder(this.dir(ref))
+        const own = basename(folder)
+        const name = (refOf(own) === base ? own : from.id || own).slice(0, 60)
+        p = { ref, name, port: from.port ?? this.nextPort(FIRST_FOLDER_PORT), createdAt: new Date().toISOString(), paused: true }
+        all.push(p)
+        isNew = true
+      }
+      p.folder = folder
+    }
+    const before = JSON.stringify([p.port, p.engine, this.env(p)])
+    const dir = this.dir(p.ref)
+    if (from.secret) {
+      const own = readOwnSecret(dir)
+      if (from.secret.length < 32) throw new ManagerError('A JWT secret needs at least 32 characters.')
+      if (own !== from.secret) writeFileSync(join(dir, '.bunbase', 'jwt-secret'), `${from.secret}\n`, { mode: 0o600 })
+    }
+    if (from.port) p.port = from.port
+    const kept = readEngineChoice(dir)
+    p.engine = from.engine ?? kept ?? p.engine ?? (existsSync(join(dir, '.bunbase', 'db')) && !existsSync(join(dir, '.bunbase', 'pgdata')) ? 'wasm' : this.engine)
+    if (p.engine !== kept) writeEngineChoice(dir, p.engine)
+    if (from.env) writeFileSync(startEnvFile(dir), JSON.stringify(from.env), { mode: 0o600 })
+    this.save()
+    forgetPlaces()
+    if (!this.running.has(p.ref)) this.running.set(p.ref, { state: 'paused', failures: 0 })
+    return { project: p, isNew, moved, changed: !!from.secret || JSON.stringify([p.port, p.engine, this.env(p)]) !== before }
   }
 
   private isTaken(host: string): boolean {
@@ -234,13 +372,14 @@ export class Projects {
     const run: Running = { state: 'starting', failures: before?.failures ?? 0 }
     this.running.set(ref, run)
     try {
+      if (!existsSync(this.codeDir(ref))) throw new Error(`its folder is gone: ${p.folder}. If it was moved, run bunbase start in the new place.`)
       await this.stopLeftOver(ref)
       await this.settlePort(p)
       const logFile = join(this.dir(ref), '.bunbase', 'server.log')
       writeFileSync(logFile, '', { mode: 0o600 })
       const startedAt = Date.now()
-      const child = Bun.spawn([...this.command, 'start', '--dir', this.dir(ref), '--host', '127.0.0.1', '--port', String(p.port), '--engine', p.engine ?? this.engine], {
-        cwd: this.dir(ref),
+      const child = Bun.spawn([...this.command, 'start', '--dir', this.codeDir(ref), '--host', '127.0.0.1', '--port', String(p.port), '--engine', p.engine ?? this.engine], {
+        cwd: this.codeDir(ref),
         env: this.env(p),
         stdin: 'ignore',
         stdout: Bun.file(logFile),
@@ -270,6 +409,11 @@ export class Projects {
 
   private env(p: Project): Record<string, string> {
     const env = Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined && !NOT_PASSED_ON.test(e[0])))
+    if (p.folder) {
+      Object.assign(env, startedWith(this.dir(p.ref)))
+      env.BUNBASE_PROJECT_FOLDER = '1'
+    }
+    env.BUNBASE_HOME = this.home // where it finds that its data is here
     env.BUNBASE_PROJECT_REF = p.ref
     env.BUNBASE_PROJECT_NAME = p.name
     if (p.siteUrl) env.BUNBASE_SITE_URL = p.siteUrl
@@ -300,7 +444,7 @@ export class Projects {
   private async stopLeftOver(ref: string): Promise<void> {
     const dir = this.dir(ref)
     const pid = readServerLock(dir)?.pid
-    if (pid) await stopProcess(pid, `--dir ${dir} `, 'SIGTERM')
+    if (pid) await stopProcess(pid, `--dir ${this.codeDir(ref)} `, 'SIGTERM')
     const data = join(dir, '.bunbase', 'pgdata')
     const postgres = existsSync(join(data, 'postmaster.pid')) ? parseInt(readFileSync(join(data, 'postmaster.pid'), 'utf8'), 10) : 0
     if (postgres) await stopProcess(postgres, `-D ${data} `, 'SIGINT')
@@ -376,7 +520,7 @@ export class Projects {
     })
   }
 
-  /** The project and all its data, for good. */
+  /** The project and all its data, for good. The code in a folder of the user's stays. */
   async remove(ref: string): Promise<void> {
     if (!this.get(ref)) throw new ManagerError('There is no such project.')
     await this.pause(ref)
@@ -392,5 +536,3 @@ export class Projects {
     await Promise.all([...this.running.keys()].map((ref) => this.halt(ref)))
   }
 }
-
-export const managerHome = (): string => process.env.BUNBASE_HOME || join(homedir(), '.bunbase')

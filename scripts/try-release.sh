@@ -22,11 +22,20 @@ try() { # <name> <port> <command>
   [ "$live" != "$(NODE_ENV=production keys)" ]
   # every engine can be installed by it, and starts
   for engine in native wasm memory; do
-    "$bin" engine install $engine --dir "$dir"
-    "$bin" start --dir "$dir" --port "$port" > "$dir/log" 2>&1 & server=$!
+    "$bin" engine install $engine --foreground --dir "$dir"
+    "$bin" start --foreground --dir "$dir" --port "$port" > "$dir/log" 2>&1 & server=$!
     curl -sf --retry 60 --retry-delay 1 --retry-all-errors "http://127.0.0.1:$port/health" || { cat "$dir/log"; exit 1; }
     kill $server; wait $server || true
   done
+  # in a project's folder it runs in the background, with its data in the one place, and stops
+  export BUNBASE_HOME=$work/$1-home
+  mkdir -p "$dir/shop/supabase"
+  "$bin" start --dir "$dir/shop" --port "$port" > "$dir/log" 2>&1 || { cat "$dir/log" "$BUNBASE_HOME/manager.log"; exit 1; }
+  curl -sf "http://127.0.0.1:$port/health"
+  [ -d "$BUNBASE_HOME/projects/shop/.bunbase/pgdata" ] && [ ! -e "$dir/shop/.bunbase" ]
+  "$bin" stop --all
+  ! curl -sf "http://127.0.0.1:$port/health" || exit 1
+  unset BUNBASE_HOME
   echo "$1 works"
 }
 

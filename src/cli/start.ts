@@ -1,4 +1,5 @@
 /** `bunbase start`, and `migrate`, `status` and `storage sync`, which open the project the same way. */
+import { stateDir } from '../node/places.js'
 import { existsSync, readFileSync, watch } from 'node:fs'
 import { mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -12,7 +13,7 @@ import { describeConfig, settingsNow } from '../node/config-file.js'
 import { beginWithPushedConfig, hasPushedConfig, keepPushedConfig, restoreDatabase, takeConfig, templatesOf } from '../node/config-sync.js'
 import { loadProjectConfig } from '../node/load-config.js'
 import { loadFunctionEnv, loadFunctions } from '../node/load-functions.js'
-import { dumpSql, importProject, RESTORE_FILE } from '../node/native/dump.js'
+import { dumpSql, importProject, restoreFileOf } from '../node/native/dump.js'
 import { createNativeEngine } from '../node/native/engine.js'
 import { loadSupabaseProject } from '../node/project.js'
 import { findAvailablePort, serve } from '../node/server.js'
@@ -68,7 +69,7 @@ async function openStorage(opts: CliOptions, buckets: BucketSeed[] | undefined) 
  * and the archive stays for the next attempt.
  */
 async function restoreArchive(opts: CliOptions, dataDir: string): Promise<void> {
-  const restoreFile = join(opts.dir, RESTORE_FILE)
+  const restoreFile = restoreFileOf(opts.dir)
   if (!existsSync(restoreFile)) return
   console.log(`  restoring from ${restoreFile}`)
   try {
@@ -115,6 +116,8 @@ async function freeDatabasePort(port: number): Promise<number | undefined> {
 
 /** Set by the manager (src/manager) for the projects it runs. */
 const managed = process.env.BUNBASE_PROJECT_REF ? { ref: process.env.BUNBASE_PROJECT_REF, name: process.env.BUNBASE_PROJECT_NAME ?? process.env.BUNBASE_PROJECT_REF } : undefined
+/** Its code is in a folder of the user's: on this computer its Studio is as open as with `supabase start`. */
+const ofFolder = process.env.BUNBASE_PROJECT_FOLDER === '1'
 
 /** Studio beside the API; null when it could not start, which must not take the API down. */
 /**
@@ -164,7 +167,7 @@ function openStudio(backend: BunbaseBackend, opts: CliOptions, cfg: ReturnType<t
       apiUrl: at.apiExternalUrl === at.siteUrl ? undefined : at.apiExternalUrl,
       // a public address of the API or the app means there may be a proxy in front
       login:
-        (managed ? true : cfg.studio.login) ??
+        (managed && !ofFolder ? true : cfg.studio.login) ??
         (process.env.NODE_ENV === 'production' ||
           [at.apiExternalUrl, at.siteUrl].some((u) => {
             const host = URL.parse(u)?.hostname
@@ -200,7 +203,7 @@ function prepareProduction(opts: CliOptions): void {
 export async function runProject(opts: CliOptions): Promise<void> {
   if (opts.prod && opts.command === 'start') prepareProduction(opts)
   const before = opts.command === 'start' ? beginWithPushedConfig(opts.dir) : undefined
-  if (before) for (let i = 0; i < 100 && existsSync(join(opts.dir, '.bunbase', 'pgdata', 'postmaster.pid')); i++) await Bun.sleep(100) // the last start's
+  if (before) for (let i = 0; i < 100 && existsSync(join(stateDir(opts.dir), 'pgdata', 'postmaster.pid')); i++) await Bun.sleep(100) // the last start's
   const cfg = loadProjectConfig(opts.dir)
   // the variable wins over --db-pool (already put there), which wins over config.toml
   if (cfg.dbPoolSize) process.env.BUNBASE_DB_POOL_SIZE ||= String(cfg.dbPoolSize)
@@ -526,7 +529,7 @@ export async function runProject(opts: CliOptions): Promise<void> {
            API URL: ${server.url}
             Studio: ${studio ? `${studio.url}${isNetworkExposed(opts.host) ? '  (password: the service_role key)' : ''}` : 'off'}
              Email: ${sendEmailHook || mailer ? mailDescription : isNetworkExposed(reachedAs) ? 'NOT CONFIGURED - no auth email is sent, and /inbox is off on a network-exposed host' : `dev inbox at ${server.url}/inbox (not delivered)`}
-          Database: ${databasePort ? `postgresql://postgres@127.0.0.1:${databasePort}/postgres  (password: in ${join(opts.dir, '.bunbase', 'db-password')})` : opts.databaseUrl ? 'your own' : 'no port of its own'}
+          Database: ${databasePort ? `postgresql://postgres@127.0.0.1:${databasePort}/postgres  (password: in ${join(stateDir(opts.dir), 'db-password')})` : opts.databaseUrl ? 'your own' : 'no port of its own'}
     Mail templates: ${Object.keys(emailTemplates).length ? Object.keys(emailTemplates).join(', ') : 'built-in defaults'}
                SMS: ${smsDescription}
           Site URL: ${siteUrl}${apiExternalUrl === siteUrl ? '' : `\n      API external: ${apiExternalUrl}`}

@@ -4,6 +4,7 @@
  * (made with the project, readable by its owner only), or, for a project that already has data and no such file, the key
  * derived from the JWT secret as before, so secrets it stored can still be opened.
  */
+import { stateDir } from '../node/places.js'
 import { existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
@@ -13,7 +14,7 @@ import { makeOwnFolder } from './own-secret.js'
 export function projectVaultKey(dir: string, dataDir: string | undefined, env: NodeJS.ProcessEnv = process.env, create = true): string | undefined {
   const given = env.BUNBASE_VAULT_KEY || env.VAULT_ENC_KEY
   if (given) return given
-  const file = join(dir, '.bunbase', 'vault-key')
+  const file = join(stateDir(dir), 'vault-key')
   if (existsSync(file)) {
     const key = readFileSync(file, 'utf8').trim()
     if (key) return key

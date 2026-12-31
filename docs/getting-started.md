@@ -40,23 +40,23 @@ If the port is in use, `start` takes the next free one (up to 20 tried) and says
 | `wasm` (PGlite) | Windows | more than one query at a time; time limits do not stop a query |
 | `memory` (`--engine memory`) | never | row-level security, cron, pgmq; keeps no data; basic sign-ins only |
 
-- The first `bunbase start` in a terminal asks which one. Change it with `bunbase engine install native|wasm|memory`.
+- Choose with `bunbase start --engine <name>` the first time, or `bunbase engine install native|wasm|memory`.
 - `--memory` (wasm only) is an in-memory PGlite database. It is not the `memory` engine.
 - `--prod` refuses `--memory` and the `memory` engine.
 
 ## Data folders
 
-In the project folder:
+Everything is in `~/.bunbase` (`BUNBASE_HOME` changes it): the manager, the shared PostgreSQL (`shared/`) and, for each project, `projects/<ref>/` with:
 
 | Path | What |
 |---|---|
 | `.bunbase/pgdata` (native) or `.bunbase/db` (wasm) | the database |
 | `.bunbase/storage` | uploaded files |
 | `.bunbase/engine` | the chosen engine |
-| `.bunbase/access-token`, `.bunbase/link.json` | linked project access (see [cli](cli.md)) |
+| `.bunbase/access-token` | for `bunbase link` from another computer (see [cli](cli.md)) |
 | `.bunbase/config-secrets.json` | secrets from `config.toml`, readable by the owner only |
 
-Outside: `~/.bunbase` holds the manager and its projects (`BUNBASE_HOME` changes it). PostgreSQL binaries are in `~/.cache/bunbase`.
-`.bunbase/` gets its own `.gitignore` from `engine install` and `--prod`.
+Your own folder holds only `supabase/`, and `.bunbase/link.json` when it is linked to a project elsewhere. With `--foreground` or `--prod`
+the files above are in the folder's own `.bunbase/`.
 
 Next: [CLI](cli.md) for the commands, [Projects](projects.md) for the manager.

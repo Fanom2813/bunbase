@@ -72,11 +72,33 @@ bunbase service status | logs | uninstall
 - Run it as an ordinary user, not root (PostgreSQL does not run as root). Stopping it by hand (`systemctl --user stop bunbase`) is not a failure, so it stays stopped.
 - Updates still start the new build by themselves; the service does not change that. Projects keep their data when you uninstall.
 
-## One project in a folder
+## A project with its code in a folder
 
 ```bash
-cd ~/apps/shop && bunbase start      # no manager; this folder's supabase/ and .bunbase/
-bunbase stop                         # from the same folder
+cd ~/apps/shop && bunbase start      # runs it in the background, with all your other projects
+bunbase stop                         # from the same folder; its data stays
+bunbase stop --all                   # every project, and Bunbase itself
+```
+
+- As with the Supabase CLI, the folder holds only code: `supabase/` with settings, migrations and functions. The database, files and
+  keys are in `~/.bunbase/projects/<project_id>`. The project is in the manager like any other, with its folder on the card.
+- `project_id` in `config.toml` names it (else the folder's name). A folder that you move or rename keeps its data.
+- It has the ports and keys of the Supabase CLI (API 54321, Studio 54323), or the next free ports.
+- Variables that `config.toml` names as `env(NAME)` are taken from the terminal of `bunbase start`, and kept for later starts.
+- A project made in the browser gets a code folder with `bunbase start --project-ref <ref>` there.
+- Up to 0.2.4 the data was in the folder's `.bunbase`. The next `bunbase start` moves it: run `bunbase stop` first.
+- Deleting the project in the manager deletes its data, never the code folder.
+
+`bunbase start --foreground`, for a container, serves one folder in the terminal without the manager, and keeps its data in the
+folder's `.bunbase`. So do `--prod`, `--memory`, `--data-dir`, `--storage-dir`, `--database-url` and a `--host` other than this computer.
+
+## Uninstall
+
+```bash
+bunbase service uninstall            # if you installed the service
+bunbase stop --all
+rm -rf ~/.bunbase                    # all projects and their data, for good
+sudo rm /usr/local/bin/bunbase       # or where `which bunbase` says
 ```
 
 ## Where things live
@@ -84,7 +106,7 @@ bunbase stop                         # from the same folder
 | What | Where |
 |---|---|
 | manager, projects, password | `~/.bunbase` (or `BUNBASE_HOME`); back it up |
-| one project | `~/.bunbase/projects/<ref>`: a normal project folder, so `bunbase migrate --dir ~/.bunbase/projects/<ref>` works |
-| database (native / wasm) | `.bunbase/pgdata` / `.bunbase/db` in the project folder (or `--data-dir`) |
-| files | `.bunbase/storage` (or `--storage-dir`) |
-| PostgreSQL binaries (native) | `~/.cache/bunbase` (downloaded once) |
+| one project | `~/.bunbase/projects/<ref>`; its code there too, or in your folder. `bunbase migrate --dir ~/.bunbase/projects/<ref>` works |
+| database (native / wasm) | `.bunbase/pgdata` / `.bunbase/db` in it |
+| files | `.bunbase/storage` in it |
+| PostgreSQL binaries (native) | `~/.bunbase/shared` (downloaded once, used by all projects) |

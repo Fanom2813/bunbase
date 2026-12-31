@@ -34,5 +34,5 @@ jobs:
       # (the tests of the command line run the built program, and are skipped without it)
       - run: bun run build
       - name: Download PostgreSQL, so that no test has to wait for it
-        run: cd "$(mktemp -d)" && bun "$GITHUB_WORKSPACE/src/cli.ts" engine install native
+        run: cd "$(mktemp -d)" && bun "$GITHUB_WORKSPACE/src/cli.ts" engine install native --foreground
       - run: bun test --timeout 30000 --shard=${{ matrix.part }}/8

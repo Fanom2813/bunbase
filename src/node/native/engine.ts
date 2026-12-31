@@ -5,12 +5,13 @@
  * and manages the postgres child process. Trust auth over a private unix
  * socket directory (0700), never TCP.
  */
+import { shared } from '../places.js'
 import { sha256Hex } from '../../crypto.js'
 import { randomBytes } from '../../crypto.js'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync, appendFileSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
-import { homedir, tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
 import type { DbEngine } from '../../db/engine.js'
 import { addExtensions } from './added-extensions.js'
 import { addEmulatedExtensions } from './emulated-extensions.js'
@@ -45,7 +46,7 @@ export interface NativeEngineOptions {
   dataDir: string
   /** Postgres version tag from theseus-rs/postgresql-binaries. */
   version?: string
-  /** Where downloaded binaries are cached. Default ~/.cache/bunbase */
+  /** Where downloaded binaries are cached. Default ~/.bunbase/shared */
   cacheDir?: string
   /** sink for progress lines (download, install); no-op when omitted */
   log?: (msg: string) => void
@@ -114,8 +115,9 @@ export async function ensurePostgres(version = DEFAULT_PG_VERSION, cacheDir?: st
     return own
   }
   const t = target()
-  const root = cacheDir ?? join(homedir(), '.cache', 'bunbase')
-  const dir = join(root, `postgresql-${version}-${t}`)
+  const name = `postgresql-${version}-${t}`
+  const dir = cacheDir ? join(cacheDir, name) : shared(name)
+  const root = dirname(dir)
   await download(version, t, root, dir, log)
   if (version.startsWith('17.')) await addExtensions(dir, t, log) // (built for 17)
   addEmulatedExtensions(dir)
