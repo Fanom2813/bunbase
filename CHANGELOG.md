@@ -2,6 +2,22 @@
 
 Written from the commit messages at each release: see [docs/releasing.md](docs/releasing.md).
 
+## [0.3.0](https://github.com/Fanom2813/bunbase/compare/v0.2.4...v0.3.0) (2026-12-31)
+
+### ⚠ BREAKING CHANGES
+
+* `bunbase start` returns once the project runs, and `bunbase stop` stops it. The data an earlier version kept in the folder's `.bunbase` moves to `~/.bunbase/projects/<project_id>` at the next start (run `bunbase stop` first). For a container or a script that waits for the server, use `bunbase start --foreground`, which works as before.
+
+### Features
+
+* on your own computer the manager is at http://bunbase.localhost once Caddy or nginx runs, and Server settings can turn on HTTPS for .localhost names ([dd8a229](https://github.com/Fanom2813/bunbase/commit/dd8a229bf5d62f81271fc8f47071f747b4804f00))
+* one place for everything: `bunbase start` in a folder runs the project in the background with all your others, and its data is in ~/.bunbase, not in the folder ([0020c43](https://github.com/Fanom2813/bunbase/commit/0020c43847ad0edfc36f2d5a503117b9fadb8e15))
+* the manager's pages and the inbox look and work like Supabase Studio: its cards, menus, forms and themes ([9fb79eb](https://github.com/Fanom2813/bunbase/commit/9fb79ebca50c7e431ca2a962bac984c6839e543a))
+
+### Bug Fixes
+
+* the manager's login page has its styles and fonts again before you sign in ([4d405f5](https://github.com/Fanom2813/bunbase/commit/4d405f59c27021ec89441e7425f5af978928e70c))
+
 ## [0.2.4](https://github.com/Fanom2813/bunbase/compare/v0.2.3...v0.2.4) (2026-12-31)
 
 ### Bug Fixes
